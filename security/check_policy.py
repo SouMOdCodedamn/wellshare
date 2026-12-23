@@ -135,7 +135,8 @@ def updates():
 
 
 # ---------------------------------------------------------------- Database
-PHONE_FUNCTIONS = {"register_device", "upload_usage", "send_sos", "update_sos_location", "sos_status", "report_stopped"}
+PHONE_FUNCTIONS = {"register_device", "upload_usage", "send_sos", "update_sos_location", "sos_status", "report_stopped",
+                   "phone_rules", "request_time"}
 
 
 def database():

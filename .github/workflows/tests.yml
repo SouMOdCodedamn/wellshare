@@ -52,3 +52,9 @@ jobs:
           ../kotlinc/bin/kotlinc app/src/main/java/org/wellshare/app/UpdateMath.kt \
             app/src/test/java/org/wellshare/app/UpdateMathTest.kt -include-runtime -d update-test.jar
           java -cp update-test.jar org.wellshare.app.UpdateMathTestKt
+      - name: Run quiet hours, blocks and limits tests
+        working-directory: android
+        run: |
+          ../kotlinc/bin/kotlinc app/src/main/java/org/wellshare/app/RulesMath.kt \
+            app/src/test/java/org/wellshare/app/RulesMathTest.kt -include-runtime -d rules-test.jar
+          java -cp rules-test.jar org.wellshare.app.RulesMathTestKt

@@ -55,6 +55,13 @@ object Updater {
         val updatedAt: Long,
     )
 
+    /** Download progress 0..100 while an update is coming in, or -1. */
+    @Volatile var progress: Int = -1
+        private set
+
+    /** What's new in the latest version, as written on the release page. */
+    fun notes(c: Context): String? = sp(c).getString("notes", null)?.takeIf { it.isNotBlank() }
+
     private class UpdateError(message: String) : Exception(message)
     private class KeyChanged : Exception()
 
@@ -91,6 +98,11 @@ object Updater {
         check(c)
     }
 
+    /** The student opened WellShare: look again if the last check is more than an hour old. */
+    fun checkOnOpen(c: Context) {
+        if (enabled && System.currentTimeMillis() - status(c).checkedAt > TimeUnit.HOURS.toMillis(1)) check(c)
+    }
+
     /** Looks for a newer version and, if there is one, downloads, verifies and installs it. Background thread. */
     @Synchronized
     fun check(c: Context): Status {
@@ -109,7 +121,7 @@ object Updater {
                 scheduleNext(c, CHECK_EVERY_MS)
                 return status(c)
             }
-            sp(c).edit().putString("latest_name", info.versionName).apply()
+            sp(c).edit().putString("latest_name", info.versionName).putString("notes", info.notes).apply()
             val mine = installedCerts(c)
             if (info.certSha256 != null && mine.isNotEmpty() && info.certSha256 !in mine) throw KeyChanged()
 
@@ -239,6 +251,7 @@ object Updater {
                         if (total > info.size) throw UpdateError("The downloaded file is bigger than announced, so it was deleted.")
                         md.update(buf, 0, n)
                         out.write(buf, 0, n)
+                        progress = (total * 100 / info.size).toInt()
                     }
                 }
             }
@@ -252,6 +265,7 @@ object Updater {
             part.delete()
             throw e
         } finally {
+            progress = -1
             conn.disconnect()
         }
     }
@@ -402,7 +416,8 @@ object Updater {
         Notify.showSharing(c)
         notify(c, CHANNEL_DONE, NotificationManager.IMPORTANCE_LOW, "Updates installed",
             "WellShare updated to version ${BuildConfig.VERSION_NAME}",
-            "Installed automatically. Your registration and history are kept.", install = false)
+            if (Prefs(c).controlsAccepted) "Installed automatically. Your registration and history are kept."
+            else "Installed automatically. Open WellShare to see what's new and what your mentor can set now.", install = false)
     }
 
     // ---------- Notifications ----------

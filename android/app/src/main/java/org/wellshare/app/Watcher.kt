@@ -12,14 +12,17 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
+import java.time.LocalDateTime
 
 /**
  * Runs while the student has turned WellShare on in Accessibility settings. It does two things only:
  *  1. Notes which website (site name only) is open in Chrome-family browsers, and for how long.
- *  2. Closes an app when the daily timer the mentor set for it has run out.
+ *  2. Closes apps and websites the mentor's rules don't allow right now: blocked, out of time, or quiet hours.
  * It never reads messages, passwords, or what the student types.
  */
 class Watcher : AccessibilityService() {
@@ -44,6 +47,9 @@ class Watcher : AccessibilityService() {
         private const val SYNC_EVERY_MS = 50 * 60 * 1000L
         /** After a failed attempt (no internet), wait this long before trying again. */
         private const val RETRY_MS = 10 * 60 * 1000L
+        /** How often to ask for new rules while the phone is in use; every minute while a request is open. */
+        private const val RULES_EVERY_MS = 15 * 60 * 1000L
+        private const val RULES_PENDING_MS = 60 * 1000L
         private const val MAX_SEGMENT_MS = 3 * 60 * 60 * 1000L
 
         fun isEnabled(context: Context): Boolean {
@@ -80,7 +86,7 @@ class Watcher : AccessibilityService() {
                     checkToken++
                 }
                 // The phone is in use (and has network): a good moment to upload.
-                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> maybeSync()
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> { maybeSync(); maybeRefreshRules() }
             }
         }
     }
@@ -89,6 +95,7 @@ class Watcher : AccessibilityService() {
     private val heartbeat = object : Runnable {
         override fun run() {
             maybeSync()
+            maybeRefreshRules()
             main.postDelayed(this, 15 * 60 * 1000L)
         }
     }
@@ -106,6 +113,32 @@ class Watcher : AccessibilityService() {
         prefs.lastSyncAttemptAt = now
         closeSite(now)
         worker.post { try { Sync.run(applicationContext) } catch (_: Exception) {} }
+    }
+
+    private val rulesPoll = Runnable { maybeRefreshRules() }
+    @Volatile private var lastRulesTry = 0L
+
+    /** Gets new rules and answers to requests while the phone is in use, then checks the open app again. */
+    private fun maybeRefreshRules() {
+        val prefs = Prefs(this)
+        if (!prefs.isRegistered || getSystemService(PowerManager::class.java)?.isInteractive != true) return
+        val now = System.currentTimeMillis()
+        val every = if (RulesStore.hasPending(this)) RULES_PENDING_MS else RULES_EVERY_MS
+        if (now - prefs.lastRulesAt >= every - 1000 && now - lastRulesTry >= RULES_PENDING_MS - 1000) {
+            lastRulesTry = now
+            worker.post {
+                val before = prefs.rulesJson
+                if (Sync.refreshRules(applicationContext) && prefs.rulesJson != before) main.post { recheck() }
+            }
+        }
+        main.removeCallbacks(rulesPoll)
+        if (RulesStore.hasPending(this)) main.postDelayed(rulesPoll, RULES_PENDING_MS)
+    }
+
+    private fun recheck() {
+        val pkg = fgPkg ?: return
+        checkToken++
+        scheduleCheck(pkg, 0L)
     }
 
     override fun onServiceConnected() {
@@ -146,6 +179,7 @@ class Watcher : AccessibilityService() {
 
     override fun onDestroy() {
         main.removeCallbacks(heartbeat)
+        main.removeCallbacks(rulesPoll)
         closeSite(System.currentTimeMillis())
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         if (::workerThread.isInitialized) workerThread.quitSafely()
@@ -157,11 +191,12 @@ class Watcher : AccessibilityService() {
     private fun onForeground(pkg: String) {
         if (pkg == fgPkg) return
         maybeSync()
+        maybeRefreshRules()
         val prev = fgPkg
         fgPkg = pkg
         if (prev != null && prev in BROWSERS) closeSite(System.currentTimeMillis())
         checkToken++
-        scheduleLimitCheck(pkg, 0L)
+        scheduleCheck(pkg, 0L)
         if (pkg in BROWSERS) readBrowser(pkg, throttle = false)
     }
 
@@ -182,34 +217,37 @@ class Watcher : AccessibilityService() {
         }
     }
 
-    // ---------- app timers ----------
+    // ---------- rules: timers, blocks, quiet hours, daily limit ----------
 
-    private fun scheduleLimitCheck(pkg: String, delayMs: Long) {
+    private fun scheduleCheck(pkg: String, delayMs: Long) {
         val token = checkToken
-        worker.postDelayed({ checkLimit(pkg, token) }, delayMs)
+        worker.postDelayed({ checkRules(pkg, token) }, delayMs)
     }
 
-    /** Runs on the worker thread. */
-    private fun checkLimit(pkg: String, token: Long) {
+    /** Runs on the worker thread. Closes the app, or looks again at the moment something could change. */
+    private fun checkRules(pkg: String, token: Long) {
         if (token != checkToken || pkg != fgPkg || pkg in safe) return
-        val limit = Prefs(this).limits.firstOrNull { it.pkg == pkg } ?: return
-        val used = try { UsageCollector.todaySeconds(this, pkg) } catch (_: Exception) { return }
-        val allowed = limit.minutes * 60L
-        if (used >= allowed) {
-            main.post { if (token == checkToken && fgPkg == pkg) block(limit) }
-        } else {
-            // check again right when the time runs out (at most every 30 min, in case usage data lags)
-            val wait = ((allowed - used) * 1000L + 1500L).coerceAtMost(30 * 60 * 1000L)
-            scheduleLimitCheck(pkg, wait)
-        }
+        val rules = RulesStore.active(this)
+        val needsUsage = rules.dailyMinutes != null || rules.limits.any { it.pkg == pkg }
+        val today = if (!needsUsage) null else try { UsageCollector.today(this) } catch (_: Exception) { null }
+        val d = RulesMath.decide(
+            pkg, LocalDateTime.now(), System.currentTimeMillis(), rules, RulesStore.allowance(this), safe,
+            usedApp = today?.apps?.firstOrNull { it.pkg == pkg }?.sec ?: 0L,
+            usedTotal = today?.screenSec ?: 0L,
+        )
+        if (d.reason != null) main.post { if (token == checkToken && fgPkg == pkg) block(d, pkg) }
+        else scheduleCheck(pkg, d.recheckSec * 1000L + 500L)
     }
 
-    private fun block(limit: AppLimit) {
+    private var lastBlockAt = 0L
+
+    private fun block(d: Decision, pkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockAt < 1500) return // the block screen is already opening
+        lastBlockAt = now
         checkToken++
-        val i = Intent(this, BlockActivity::class.java)
+        val i = BlockActivity.intent(this, d, pkg)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            .putExtra(BlockActivity.EXTRA_NAME, limit.name)
-            .putExtra(BlockActivity.EXTRA_MINUTES, limit.minutes)
         try {
             startActivity(i)
         } catch (_: Exception) {
@@ -233,6 +271,12 @@ class Watcher : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) return
         val domain = SiteMath.domainOf(node.text?.toString()) ?: return
 
+        RulesMath.blockedSite(domain, RulesStore.active(this).blockedSites)?.let { hit ->
+            closeSite(now)
+            block(Decision(Reason.BLOCKED_SITE, hit, hit), pkg)
+            return
+        }
+
         if (domain != siteDomain) {
             closeSite(now)
             siteDomain = domain
@@ -252,7 +296,7 @@ class Watcher : AccessibilityService() {
     }
 }
 
-/** Apps that are never blocked: calls, messages, settings, home screen, WellShare itself. */
+/** Apps that are never blocked: calls, SMS, alarm clock, settings, home screen, WellShare itself. */
 object SafeApps {
     fun of(context: Context): Set<String> {
         val set = hashSetOf(
@@ -262,12 +306,16 @@ object SafeApps {
             "com.samsung.android.dialer", "com.android.contacts", "com.google.android.contacts",
             "com.android.permissioncontroller", "com.google.android.permissioncontroller",
             "com.android.packageinstaller", "com.google.android.packageinstaller",
+            "com.android.incallui", "com.samsung.android.incallui",
+            // an alarm must be able to ring at 6 am, whatever the quiet hours say
+            "com.google.android.deskclock", "com.android.deskclock", "com.sec.android.app.clockpackage",
         )
         val pm = context.packageManager
         val intents = listOf(
             Intent(Intent.ACTION_DIAL),
             Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
             Intent(Settings.ACTION_SETTINGS),
+            Intent(AlarmClock.ACTION_SHOW_ALARMS),
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
         )
         for (i in intents) {

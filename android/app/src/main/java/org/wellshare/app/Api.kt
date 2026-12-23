@@ -16,10 +16,10 @@ object Api {
 
     data class Registration(
         val token: String, val fullName: String, val rollNo: String, val groupName: String,
-        val relinked: Boolean, val sosPhone: String?, val limits: List<AppLimit>,
+        val relinked: Boolean, val sosPhone: String?, val limits: List<AppLimit>, val rules: JSONObject?,
     )
 
-    data class UploadResult(val saved: Int, val limits: List<AppLimit>, val sosPhone: String?, val groupName: String?)
+    data class UploadResult(val saved: Int, val limits: List<AppLimit>, val sosPhone: String?, val groupName: String?, val rules: JSONObject?)
 
     data class Fix(val lat: Double, val lon: Double, val accuracy: Float, val ageSec: Int)
 
@@ -46,7 +46,8 @@ object Api {
             groupName = r.optString("group_name", ""),
             relinked = r.optBoolean("relinked", false),
             sosPhone = r.optStringOrNull("sos_phone"),
-            limits = parseLimits(r.optJSONArray("limits")),
+            limits = RulesStore.parseLimits(r.optJSONArray("limits")),
+            rules = r.optJSONObject("rules"),
         )
     }
 
@@ -82,11 +83,24 @@ object Api {
         val r = JSONObject(rpc("upload_usage", body))
         return UploadResult(
             saved = r.optInt("saved", 0),
-            limits = parseLimits(r.optJSONArray("limits")),
+            limits = RulesStore.parseLimits(r.optJSONArray("limits")),
             sosPhone = r.optStringOrNull("sos_phone"),
             groupName = r.optStringOrNull("group_name"),
+            rules = r.optJSONObject("rules"),
         )
     }
+
+    /** Only the mentor's rules, without sending anything about the phone. */
+    fun rules(token: String, deviceHash: String): JSONObject =
+        JSONObject(rpc("phone_rules", JSONObject().put("p_token", token).put("p_device_hash", deviceHash)))
+
+    /** "Ask for more time". Returns the updated rules, which include the new request. */
+    fun requestTime(token: String, deviceHash: String, kind: String, target: String, name: String, minutes: Int, reason: String, day: String): JSONObject? =
+        JSONObject(rpc("request_time", JSONObject()
+            .put("p_token", token).put("p_device_hash", deviceHash)
+            .put("p_kind", kind).put("p_target", target).put("p_name", name)
+            .put("p_minutes", minutes).put("p_reason", reason).put("p_day", day)))
+            .optJSONObject("rules")
 
     /** Returns (sosId, phone number to call or null). */
     fun sendSos(token: String, deviceHash: String, fix: Fix?): Pair<String, String?> {
@@ -112,16 +126,6 @@ object Api {
 
     fun reportStopped(token: String, deviceHash: String) {
         rpc("report_stopped", JSONObject().put("p_token", token).put("p_device_hash", deviceHash))
-    }
-
-    private fun parseLimits(a: JSONArray?): List<AppLimit> {
-        if (a == null) return emptyList()
-        return (0 until a.length()).mapNotNull { i ->
-            val o = a.optJSONObject(i) ?: return@mapNotNull null
-            val pkg = o.optString("pkg")
-            val min = o.optInt("minutes", 0)
-            if (pkg.isBlank() || min <= 0) null else AppLimit(pkg, o.optString("name").ifBlank { pkg }, min)
-        }
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? =
@@ -169,6 +173,7 @@ object Api {
         "DEVICE_MISMATCH" -> "This registration belongs to a different phone. Please register again."
         "TOO_MANY_ATTEMPTS" -> "Too many wrong group codes from this network. Wait 15 minutes, then check the code with your mentor."
         "SOS_RATE_LIMIT" -> "You've sent several SOS alerts in the last few minutes. Your mentor already has them. Call them directly or call 112."
+        "REQUEST_LIMIT" -> "You've asked many times today. Talk to your mentor directly."
         "NETWORK" -> "Couldn't reach the server. Check your internet (hostel Wi-Fi login page?) and try again."
         "NOT_CONFIGURED" -> "This copy of the app has no server address. Download the official build from your project's Releases page."
         else -> "Something went wrong ($code). Try again later."

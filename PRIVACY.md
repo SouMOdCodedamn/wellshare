@@ -15,20 +15,22 @@ Share this with participants before they install the app. Edit the contact line 
 
 **When you press SOS:** an alert with the time and your location at that moment is sent to your mentors, and the app calls the SOS number your mentor set. Your location is not read at any other time.
 
-**What your mentor can change on your phone:** daily time limits on apps. When a limit runs out, WellShare closes that app until midnight. Calls, messages, Settings and the home screen are never blocked.
+**When you ask for more time:** the app or schedule, the minutes and the reason you type are sent to your mentors.
+
+**What your mentor can change on your phone:** quiet hours (like bedtime) when only allowed apps open, a daily limit for the whole phone or single apps, and blocked apps and websites. Phone calls, SMS, the alarm clock, Settings, the home screen and SOS are never blocked. If you joined before version 1.0, quiet hours, blocks and the daily limit only start after you agree to them in the app.
 
 **Updates:** about twice a day the app checks the programme's GitHub page for a new version of WellShare and installs it. This sends nothing about you (GitHub sees your phone's internet address, as any website does). Android only accepts an update signed with the same key as the app you installed.
 
 **What it never collects:** messages, photos, contacts, call logs, passwords, what you type, full web addresses or searches, what you watch or read inside apps, or your location outside an SOS.
 
-**Why it needs Accessibility:** Android only lets an app close other apps or read a browser's address bar through the Accessibility setting. WellShare uses it for those two things only.
+**Why it needs Accessibility:** Android only lets an app close other apps or read a browser's address bar through the Accessibility setting. WellShare uses it for those two things only: following your mentor's rules, and noting site names.
 
 **Who can see it:** only the mentors of your group, after signing in. Other students can't see your data. The phone app can send data but can't read anyone's data back.
 
 **Your choices:**
 
 - Taking part should be voluntary. You see your own numbers, timers and websites in the app.
-- Tap "Stop sharing on this phone" in the app, or uninstall it, to stop sending. Your mentor will see that you stopped.
+- To stop sharing, ask your mentor or uninstall WellShare. After you uninstall it nothing more is sent, and your mentor will see that the reports stopped.
 - Ask your mentor to "Reset phone link" to delete everything stored about you, including SOS history.
 
 **How long it's kept:** until your mentor resets your link or the programme deletes its database. Website times are kept on your phone for 10 days.

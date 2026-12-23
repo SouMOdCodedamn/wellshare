@@ -111,6 +111,73 @@ create table if not exists public.register_attempts (
 );
 create index if not exists register_attempts_ip_idx on public.register_attempts(ip, at);
 
+-- v3: mentor controls. participant_id NULL = whole group.
+-- What the phone can do: 3 = schedules, blocks, daily limit and time requests are active
+-- (the student has the new app version and agreed to the new controls).
+alter table public.participants add column if not exists features integer not null default 0;
+
+-- Apps and websites that never open.
+create table if not exists public.block_rules (
+  id             uuid primary key default gen_random_uuid(),
+  group_id       uuid not null references public.groups(id) on delete cascade,
+  participant_id uuid references public.participants(id) on delete cascade,
+  kind           text not null check (kind in ('app', 'site')),
+  value          text not null check (length(value) between 3 and 200),  -- app id or site name
+  label          text not null default '',
+  created_by     uuid,
+  updated_at     timestamptz not null default now()
+);
+create unique index if not exists block_rules_one_each
+  on public.block_rules (group_id, coalesce(participant_id, '00000000-0000-0000-0000-000000000000'::uuid), kind, value);
+
+-- Weekly quiet hours (bedtime, study time). Only the allowed apps open during them.
+create table if not exists public.schedules (
+  id             uuid primary key default gen_random_uuid(),
+  group_id       uuid not null references public.groups(id) on delete cascade,
+  participant_id uuid references public.participants(id) on delete cascade,
+  name           text not null check (length(name) between 1 and 40),
+  days           integer[] not null,                                      -- 1 = Monday ... 7 = Sunday
+  start_min      integer not null check (start_min between 0 and 1439),   -- minutes after midnight, phone's local time
+  end_min        integer not null check (end_min between 0 and 1439),     -- earlier than start = ends the next day
+  allowed        jsonb not null default '[]'::jsonb,                      -- [{"pkg","name"}]
+  enabled        boolean not null default true,
+  created_by     uuid,
+  updated_at     timestamptz not null default now(),
+  check (start_min <> end_min)
+);
+
+-- One limit for the whole phone per day. A personal limit beats the group's.
+create table if not exists public.daily_limits (
+  id             uuid primary key default gen_random_uuid(),
+  group_id       uuid not null references public.groups(id) on delete cascade,
+  participant_id uuid references public.participants(id) on delete cascade,
+  minutes        integer not null check (minutes between 15 and 1440),
+  created_by     uuid,
+  updated_at     timestamptz not null default now()
+);
+create unique index if not exists daily_limits_one_each
+  on public.daily_limits (group_id, coalesce(participant_id, '00000000-0000-0000-0000-000000000000'::uuid));
+
+-- "Ask for more time", sent by a student and decided by a mentor.
+create table if not exists public.time_requests (
+  id              uuid primary key default gen_random_uuid(),
+  participant_id  uuid not null references public.participants(id) on delete cascade,
+  kind            text not null check (kind in ('app', 'daily', 'schedule')),
+  target          text not null default '',   -- app id, schedule id, or empty for the daily limit
+  target_name     text not null default '',
+  minutes         integer not null check (minutes between 5 and 240),
+  reason          text not null default '',
+  day             date not null,              -- the phone's local date: extra time only counts that day
+  status          text not null default 'pending' check (status in ('pending', 'approved', 'declined')),
+  granted_minutes integer check (granted_minutes between 5 and 240),
+  created_at      timestamptz not null default now(),
+  decided_at      timestamptz,
+  decided_by      uuid
+);
+
+create index if not exists block_rules_group_idx on public.block_rules(group_id);
+create index if not exists schedules_group_idx on public.schedules(group_id);
+create index if not exists time_requests_participant_idx on public.time_requests(participant_id, created_at desc);
 create index if not exists participants_group_idx on public.participants(group_id);
 create index if not exists daily_usage_day_idx on public.daily_usage(day);
 create index if not exists app_limits_group_idx on public.app_limits(group_id);
@@ -125,17 +192,24 @@ alter table public.device_secrets enable row level security;
 alter table public.daily_usage    enable row level security;
 alter table public.app_limits     enable row level security;
 alter table public.sos_events     enable row level security;
+alter table public.block_rules    enable row level security;
+alter table public.schedules      enable row level security;
+alter table public.daily_limits   enable row level security;
+alter table public.time_requests  enable row level security;
 alter table public.register_attempts enable row level security;   -- no policies: never readable through the API
 
 -- Phones use the public key ("anon"): give that role no direct table access.
 revoke all on public.groups, public.mentors, public.participants, public.device_secrets,
-              public.daily_usage, public.app_limits, public.sos_events, public.register_attempts from anon;
+              public.daily_usage, public.app_limits, public.sos_events, public.register_attempts,
+              public.block_rules, public.schedules, public.daily_limits, public.time_requests from anon;
 -- Mentors (role "authenticated") may only read, and remove a participant.
 -- Every other change goes through the mentor_* functions below.
 revoke all on public.groups, public.mentors, public.participants, public.device_secrets,
-              public.daily_usage, public.app_limits, public.sos_events, public.register_attempts from authenticated;
+              public.daily_usage, public.app_limits, public.sos_events, public.register_attempts,
+              public.block_rules, public.schedules, public.daily_limits, public.time_requests from authenticated;
 grant select on public.groups, public.mentors, public.participants, public.daily_usage,
-                public.app_limits, public.sos_events to authenticated;
+                public.app_limits, public.sos_events,
+                public.block_rules, public.schedules, public.daily_limits, public.time_requests to authenticated;
 grant delete on public.participants to authenticated;
 
 create or replace function public.is_mentor_of(g uuid)
@@ -156,6 +230,10 @@ drop policy if exists "mentor removes participant" on public.participants;
 drop policy if exists "mentor reads usage"         on public.daily_usage;
 drop policy if exists "mentor reads limits"        on public.app_limits;
 drop policy if exists "mentor reads sos"           on public.sos_events;
+drop policy if exists "mentor reads blocks"        on public.block_rules;
+drop policy if exists "mentor reads schedules"     on public.schedules;
+drop policy if exists "mentor reads daily limits"  on public.daily_limits;
+drop policy if exists "mentor reads requests"      on public.time_requests;
 
 create policy "mentor reads own groups" on public.groups
   for select to authenticated using (public.is_mentor_of(id));
@@ -181,6 +259,21 @@ create policy "mentor reads limits" on public.app_limits
   for select to authenticated using (public.is_mentor_of(group_id));
 
 create policy "mentor reads sos" on public.sos_events
+  for select to authenticated using (
+    exists (select 1 from public.participants p
+            where p.id = participant_id and public.is_mentor_of(p.group_id))
+  );
+
+create policy "mentor reads blocks" on public.block_rules
+  for select to authenticated using (public.is_mentor_of(group_id));
+
+create policy "mentor reads schedules" on public.schedules
+  for select to authenticated using (public.is_mentor_of(group_id));
+
+create policy "mentor reads daily limits" on public.daily_limits
+  for select to authenticated using (public.is_mentor_of(group_id));
+
+create policy "mentor reads requests" on public.time_requests
   for select to authenticated using (
     exists (select 1 from public.participants p
             where p.id = participant_id and public.is_mentor_of(p.group_id))
@@ -252,6 +345,49 @@ as $$
          and (l.participant_id = p_pid or l.participant_id is null)
        order by l.pkg, (l.participant_id is null)
     ) t;
+$$;
+
+-- Everything a phone has to enforce, as one JSON object. Blocks and schedules from the group and
+-- the student add up; a personal timer or daily limit replaces the group's.
+create or replace function public._rules_for(p_pid uuid)
+returns jsonb
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  with me as (select id, group_id from public.participants where id = p_pid)
+  select jsonb_build_object(
+    'version', 3,
+    'limits', public._limits_for(p_pid),
+    'blocked_apps', coalesce((
+      select jsonb_agg(jsonb_build_object('pkg', t.value, 'name', t.label) order by t.label, t.value)
+        from (select distinct on (b.value) b.value, b.label from public.block_rules b, me
+               where b.group_id = me.group_id and b.kind = 'app'
+                 and (b.participant_id is null or b.participant_id = me.id)
+               order by b.value, (b.participant_id is null)) t), '[]'::jsonb),
+    'blocked_sites', coalesce((
+      select jsonb_agg(t.value order by t.value)
+        from (select distinct b.value from public.block_rules b, me
+               where b.group_id = me.group_id and b.kind = 'site'
+                 and (b.participant_id is null or b.participant_id = me.id)) t), '[]'::jsonb),
+    'schedules', coalesce((
+      select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'days', to_jsonb(s.days),
+                                          'start', s.start_min, 'end', s.end_min, 'allowed', s.allowed)
+                       order by s.start_min, s.name)
+        from public.schedules s, me
+       where s.group_id = me.group_id and s.enabled
+         and (s.participant_id is null or s.participant_id = me.id)), '[]'::jsonb),
+    'daily_minutes', (
+      select d.minutes from public.daily_limits d, me
+       where d.group_id = me.group_id and (d.participant_id = me.id or d.participant_id is null)
+       order by (d.participant_id is null) limit 1),
+    'requests', coalesce((
+      select jsonb_agg(jsonb_build_object('id', r.id, 'kind', r.kind, 'target', r.target, 'name', r.target_name,
+                                          'minutes', r.minutes, 'status', r.status, 'granted', r.granted_minutes,
+                                          'day', r.day) order by r.created_at desc)
+        from (select * from public.time_requests
+               where participant_id = p_pid and created_at > now() - interval '36 hours'
+               order by created_at desc limit 12) r), '[]'::jsonb)
+  );
 $$;
 
 -- ---------- Called by the phone app ----------------------------------
@@ -330,7 +466,8 @@ begin
       return json_build_object('participant_id', v_existing.id, 'token', v_token,
                                'full_name', v_existing.full_name, 'roll_no', v_existing.roll_no,
                                'group_name', v_group.name, 'sos_phone', v_group.sos_phone,
-                               'limits', public._limits_for(v_existing.id), 'relinked', true);
+                               'limits', public._limits_for(v_existing.id),
+                               'rules', public._rules_for(v_existing.id), 'relinked', true);
     end if;
     raise exception 'DEVICE_ALREADY_REGISTERED';
   end if;
@@ -353,7 +490,8 @@ begin
   return json_build_object('participant_id', v_existing.id, 'token', v_token,
                            'full_name', v_existing.full_name, 'roll_no', v_existing.roll_no,
                            'group_name', v_group.name, 'sos_phone', v_group.sos_phone,
-                           'limits', public._limits_for(v_existing.id), 'relinked', false);
+                           'limits', public._limits_for(v_existing.id),
+                               'rules', public._rules_for(v_existing.id), 'relinked', false);
 end;
 $$;
 
@@ -362,7 +500,7 @@ $$;
 --   [{"day":"2026-10-14","screen_time_sec":12345,"unlocks":80,"night_sec":600,
 --     "apps":[{"pkg":"com.instagram.android","name":"Instagram","sec":3600,"opens":25}],
 --     "sites":[{"domain":"youtube.com","sec":1200}]}]
--- p_status: {"usage_access":true,"watcher":true,"notifications":true}
+-- p_status: {"usage_access":true,"watcher":true,"notifications":true,"features":3}
 drop function if exists public.upload_usage(text, text, jsonb, text);
 create or replace function public.upload_usage(
   p_token       text,
@@ -431,6 +569,8 @@ begin
          usage_access_on  = coalesce((p_status->>'usage_access')::boolean, usage_access_on),
          watcher_on       = coalesce((p_status->>'watcher')::boolean, watcher_on),
          notifications_on = coalesce((p_status->>'notifications')::boolean, notifications_on),
+         features         = case when p_status is null then features
+                                 else least(greatest(coalesce((p_status->>'features')::int, 0), 0), 100) end,
          stopped_at       = null
    where id = v_pid;
 
@@ -439,6 +579,7 @@ begin
 
   return json_build_object('saved', v_saved,
                            'limits', public._limits_for(v_pid),
+                           'rules', public._rules_for(v_pid),
                            'sos_phone', v_group.sos_phone,
                            'group_name', v_group.name);
 end;
@@ -542,6 +683,69 @@ begin
 end;
 $$;
 
+-- Just the rules, without an upload: phones ask for this often, so a mentor's change
+-- or an approved request arrives quickly.
+create or replace function public.phone_rules(p_token text, p_device_hash text)
+returns json
+language plpgsql stable security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_pid uuid := public._phone_participant(p_token, p_device_hash);
+begin
+  return public._rules_for(v_pid)::json;
+end;
+$$;
+
+-- The student asks for more time. One open request per app, schedule or daily limit.
+create or replace function public.request_time(
+  p_token       text,
+  p_device_hash text,
+  p_kind        text,
+  p_target      text,
+  p_name        text,
+  p_minutes     integer,
+  p_reason      text,
+  p_day         date
+)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_pid    uuid := public._phone_participant(p_token, p_device_hash);
+  v_id     uuid;
+  v_target text := case when p_kind = 'daily' then '' else left(btrim(coalesce(p_target, '')), 200) end;
+begin
+  if p_kind is null or p_kind not in ('app', 'daily', 'schedule') or (p_kind <> 'daily' and v_target = '') then
+    raise exception 'BAD_REQUEST';
+  end if;
+  if p_minutes is null or p_minutes < 5 or p_minutes > 240 then
+    raise exception 'BAD_MINUTES';
+  end if;
+  if p_day is null or p_day < current_date - 1 or p_day > current_date + 1 then
+    raise exception 'BAD_REQUEST';
+  end if;
+
+  select id into v_id from public.time_requests
+   where participant_id = v_pid and kind = p_kind and target = v_target and day = p_day and status = 'pending';
+  if v_id is not null then
+    return json_build_object('id', v_id, 'rules', public._rules_for(v_pid));
+  end if;
+
+  if (select count(*) from public.time_requests
+       where participant_id = v_pid and created_at > now() - interval '24 hours') >= 12 then
+    raise exception 'REQUEST_LIMIT';
+  end if;
+
+  insert into public.time_requests (participant_id, kind, target, target_name, minutes, reason, day)
+  values (v_pid, p_kind, v_target, left(btrim(coalesce(p_name, '')), 80), p_minutes,
+          left(btrim(coalesce(p_reason, '')), 140), p_day)
+  returning id into v_id;
+  return json_build_object('id', v_id, 'rules', public._rules_for(v_pid));
+end;
+$$;
+
 -- ---------- Called by the mentor dashboard ---------------------------
 
 -- One row per participant with summary numbers + a daily series.
@@ -561,6 +765,7 @@ returns table (
   watcher_on       boolean,
   notifications_on boolean,
   stopped_at       timestamptz,
+  features         int,
   days_reported    int,
   today_sec        int,
   avg7_sec         int,
@@ -572,7 +777,7 @@ language sql stable security invoker
 set search_path = public, pg_temp
 as $$
   select p.id, p.full_name, p.roll_no, p.device_model, p.id_source, p.app_version, p.created_at, p.last_sync_at,
-         p.usage_access_on, p.watcher_on, p.notifications_on, p.stopped_at,
+         p.usage_access_on, p.watcher_on, p.notifications_on, p.stopped_at, p.features,
          (select count(*)::int from daily_usage u where u.participant_id = p.id
             and u.day > p_today - p_days and u.day <= p_today),
          (select u.screen_time_sec from daily_usage u where u.participant_id = p.id and u.day = p_today),
@@ -715,6 +920,233 @@ begin
 end;
 $$;
 
+-- True if this mentor may change rules for the group (and, if given, for this student in it).
+create or replace function public._may_edit(p_group uuid, p_participant uuid)
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select public.is_mentor_of(p_group)
+     and (p_participant is null or exists (
+           select 1 from public.participants where id = p_participant and group_id = p_group));
+$$;
+
+-- Block an app or a website. p_participant NULL = whole group.
+create or replace function public.mentor_set_block(
+  p_group uuid, p_participant uuid, p_kind text, p_value text, p_label text)
+returns uuid
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id    uuid;
+  v_value text := lower(btrim(coalesce(p_value, '')));
+begin
+  if not public._may_edit(p_group, p_participant) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  if p_kind = 'app' then
+    if v_value !~ '^[a-z0-9_]+(\.[a-z0-9_]+)+$' then raise exception 'BAD_APP'; end if;
+  elsif p_kind = 'site' then
+    -- "https://www.instagram.com/reels" -> "instagram.com"
+    v_value := regexp_replace(v_value, '^[a-z]+://', '');
+    v_value := regexp_replace(v_value, '[/?#:].*$', '');
+    v_value := regexp_replace(v_value, '^(www|m|mobile)\.(?=[^.]+\.)', '');
+    if length(v_value) > 120 or v_value !~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z][a-z0-9-]*[a-z0-9]$' then
+      raise exception 'BAD_SITE';
+    end if;
+  else
+    raise exception 'BAD_REQUEST';
+  end if;
+
+  select id into v_id from public.block_rules
+   where group_id = p_group and participant_id is not distinct from p_participant and kind = p_kind and value = v_value;
+  if v_id is null then
+    if (select count(*) from public.block_rules
+         where group_id = p_group and participant_id is not distinct from p_participant) >= 200 then
+      raise exception 'TOO_MANY_RULES';
+    end if;
+    insert into public.block_rules (group_id, participant_id, kind, value, label, created_by)
+    values (p_group, p_participant, p_kind, v_value,
+            left(coalesce(nullif(btrim(p_label), ''), v_value), 80), auth.uid())
+    returning id into v_id;
+  end if;
+  return v_id;
+end;
+$$;
+
+create or replace function public.mentor_remove_block(p_id uuid)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_group uuid;
+begin
+  select group_id into v_group from public.block_rules where id = p_id;
+  if v_group is null or not public.is_mentor_of(v_group) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  delete from public.block_rules where id = p_id;
+  return json_build_object('ok', true);
+end;
+$$;
+
+-- Create (p_id NULL) or change a schedule.
+create or replace function public.mentor_save_schedule(
+  p_id uuid, p_group uuid, p_participant uuid, p_name text, p_days integer[],
+  p_start integer, p_end integer, p_allowed jsonb, p_enabled boolean default true)
+returns uuid
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id      uuid;
+  v_name    text := btrim(coalesce(p_name, ''));
+  v_days    integer[];
+  v_allowed jsonb;
+begin
+  if not public._may_edit(p_group, p_participant) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  if length(v_name) < 1 or length(v_name) > 40 then
+    raise exception 'BAD_NAME';
+  end if;
+  select array_agg(distinct d order by d) into v_days from unnest(coalesce(p_days, '{}')) d;
+  if v_days is null or exists (select 1 from unnest(v_days) d where d is null or d < 1 or d > 7) then
+    raise exception 'BAD_DAYS';
+  end if;
+  if p_start is null or p_end is null or p_start = p_end
+     or p_start not between 0 and 1439 or p_end not between 0 and 1439 then
+    raise exception 'BAD_TIME';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('pkg', lower(a->>'pkg'), 'name', left(coalesce(a->>'name', a->>'pkg'), 80))), '[]'::jsonb)
+    into v_allowed
+    from (select a from jsonb_array_elements(case when jsonb_typeof(p_allowed) = 'array' then p_allowed else '[]'::jsonb end) a
+           where lower(coalesce(a->>'pkg', '')) ~ '^[a-z0-9_]+(\.[a-z0-9_]+)+$' limit 60) t;
+
+  if p_id is null then
+    if (select count(*) from public.schedules
+         where group_id = p_group and participant_id is not distinct from p_participant) >= 20 then
+      raise exception 'TOO_MANY_RULES';
+    end if;
+    insert into public.schedules (group_id, participant_id, name, days, start_min, end_min, allowed, enabled, created_by)
+    values (p_group, p_participant, v_name, v_days, p_start, p_end, v_allowed, coalesce(p_enabled, true), auth.uid())
+    returning id into v_id;
+  else
+    update public.schedules
+       set name = v_name, days = v_days, start_min = p_start, end_min = p_end, allowed = v_allowed,
+           enabled = coalesce(p_enabled, true), created_by = auth.uid(), updated_at = now()
+     where id = p_id and group_id = p_group and participant_id is not distinct from p_participant
+    returning id into v_id;
+    if v_id is null then raise exception 'NOT_ALLOWED'; end if;
+  end if;
+  return v_id;
+end;
+$$;
+
+create or replace function public.mentor_remove_schedule(p_id uuid)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_group uuid;
+begin
+  select group_id into v_group from public.schedules where id = p_id;
+  if v_group is null or not public.is_mentor_of(v_group) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  delete from public.schedules where id = p_id;
+  return json_build_object('ok', true);
+end;
+$$;
+
+-- Total screen time per day. p_minutes NULL = remove the limit.
+create or replace function public.mentor_set_daily_limit(p_group uuid, p_participant uuid, p_minutes integer)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if not public._may_edit(p_group, p_participant) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  if p_minutes is not null and p_minutes not between 15 and 1440 then
+    raise exception 'BAD_DAILY';
+  end if;
+  delete from public.daily_limits where group_id = p_group and participant_id is not distinct from p_participant;
+  if p_minutes is not null then
+    insert into public.daily_limits (group_id, participant_id, minutes, created_by)
+    values (p_group, p_participant, p_minutes, auth.uid());
+  end if;
+  return json_build_object('minutes', p_minutes);
+end;
+$$;
+
+-- Requests for more time in a group: open ones first, then the newest.
+create or replace function public.mentor_requests(p_group uuid, p_days int default 7)
+returns table (
+  id              uuid,
+  participant_id  uuid,
+  full_name       text,
+  roll_no         text,
+  kind            text,
+  target          text,
+  target_name     text,
+  minutes         int,
+  reason          text,
+  day             date,
+  status          text,
+  granted_minutes int,
+  created_at      timestamptz,
+  decided_at      timestamptz
+)
+language sql stable security invoker
+set search_path = public, pg_temp
+as $$
+  select r.id, r.participant_id, p.full_name, p.roll_no, r.kind, r.target, r.target_name, r.minutes, r.reason,
+         r.day, r.status, r.granted_minutes, r.created_at, r.decided_at
+    from time_requests r
+    join participants p on p.id = r.participant_id
+   where p.group_id = p_group
+     and r.created_at > now() - make_interval(days => p_days)
+   order by (r.status = 'pending') desc, r.created_at desc
+   limit 200;
+$$;
+
+create or replace function public.mentor_decide_request(p_id uuid, p_approve boolean, p_minutes integer default null)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_group  uuid;
+  v_status text;
+  v_asked  integer;
+begin
+  select p.group_id, r.status, r.minutes into v_group, v_status, v_asked
+    from public.time_requests r join public.participants p on p.id = r.participant_id
+   where r.id = p_id
+     for update of r;
+  if v_group is null or not public.is_mentor_of(v_group) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  if v_status <> 'pending' then
+    raise exception 'ALREADY_DECIDED';
+  end if;
+  if p_approve and coalesce(p_minutes, v_asked) not between 5 and 240 then
+    raise exception 'BAD_MINUTES';
+  end if;
+  update public.time_requests
+     set status = case when p_approve then 'approved' else 'declined' end,
+         granted_minutes = case when p_approve then coalesce(p_minutes, v_asked) end,
+         decided_at = now(), decided_by = auth.uid()
+   where id = p_id;
+  return json_build_object('ok', true);
+end;
+$$;
+
 -- The phone number the SOS button calls (empty = none).
 create or replace function public.mentor_set_sos_phone(p_group uuid, p_phone text)
 returns json
@@ -790,6 +1222,18 @@ revoke execute on function public._phone_participant(text,text)                 
 revoke execute on function public._limits_for(uuid)                                          from public, anon, authenticated;
 revoke execute on function public._client_ip()                                               from public, anon, authenticated;
 
+revoke execute on function public._rules_for(uuid) from public, anon, authenticated;
+revoke execute on function public._may_edit(uuid,uuid) from public, anon, authenticated;
+revoke execute on function public.phone_rules(text,text) from public, anon, authenticated;
+revoke execute on function public.request_time(text,text,text,text,text,integer,text,date) from public, anon, authenticated;
+revoke execute on function public.mentor_set_block(uuid,uuid,text,text,text) from public, anon, authenticated;
+revoke execute on function public.mentor_remove_block(uuid) from public, anon, authenticated;
+revoke execute on function public.mentor_save_schedule(uuid,uuid,uuid,text,integer[],integer,integer,jsonb,boolean) from public, anon, authenticated;
+revoke execute on function public.mentor_remove_schedule(uuid) from public, anon, authenticated;
+revoke execute on function public.mentor_set_daily_limit(uuid,uuid,integer) from public, anon, authenticated;
+revoke execute on function public.mentor_requests(uuid,int) from public, anon, authenticated;
+revoke execute on function public.mentor_decide_request(uuid,boolean,integer) from public, anon, authenticated;
+
 -- Phone functions
 grant execute on function public.register_device(text,text,text,text,text,text,text,text) to anon, authenticated;
 grant execute on function public.upload_usage(text,text,jsonb,text,jsonb)                  to anon, authenticated;
@@ -797,6 +1241,8 @@ grant execute on function public.send_sos(text,text,double precision,double prec
 grant execute on function public.update_sos_location(text,text,uuid,double precision,double precision,real) to anon, authenticated;
 grant execute on function public.sos_status(text,text,uuid)                                 to anon, authenticated;
 grant execute on function public.report_stopped(text,text)                                 to anon, authenticated;
+grant execute on function public.phone_rules(text,text) to anon, authenticated;
+grant execute on function public.request_time(text,text,text,text,text,integer,text,date) to anon, authenticated;
 -- Mentor functions
 grant execute on function public.mentor_overview(uuid,date,int)                             to authenticated;
 grant execute on function public.mentor_participant_days(uuid,date,int)                     to authenticated;
@@ -806,4 +1252,11 @@ grant execute on function public.mentor_set_limit(uuid,uuid,text,text,integer)  
 grant execute on function public.mentor_remove_limit(uuid)                                  to authenticated;
 grant execute on function public.mentor_set_sos_phone(uuid,text)                            to authenticated;
 grant execute on function public.is_mentor_of(uuid)                                         to authenticated;
+grant execute on function public.mentor_set_block(uuid,uuid,text,text,text) to authenticated;
+grant execute on function public.mentor_remove_block(uuid) to authenticated;
+grant execute on function public.mentor_save_schedule(uuid,uuid,uuid,text,integer[],integer,integer,jsonb,boolean) to authenticated;
+grant execute on function public.mentor_remove_schedule(uuid) to authenticated;
+grant execute on function public.mentor_set_daily_limit(uuid,uuid,integer) to authenticated;
+grant execute on function public.mentor_requests(uuid,int) to authenticated;
+grant execute on function public.mentor_decide_request(uuid,boolean,integer) to authenticated;
 -- setup_group: no grants -> only the SQL Editor (database owner) can run it.

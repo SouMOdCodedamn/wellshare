@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.Toast
 import java.text.DateFormat
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.TextStyle
 import java.util.Date
 import java.util.Locale
@@ -37,6 +38,13 @@ class MainActivity : Activity() {
         @Volatile var visible = false
         private const val REQ_SAFETY = 7
         private const val REQ_NOTIFY = 9
+
+        /**
+         * "Stop sharing on this phone" in Settings is hidden. If you show it again, also change
+         * HOW_TO_STOP and PRIVACY.md, so students are always told the way that really works.
+         */
+        private const val SHOW_STOP_SHARING = false
+        private const val HOW_TO_STOP = "To stop sharing, ask your mentor or uninstall WellShare."
     }
 
     private lateinit var ui: Ui
@@ -50,12 +58,28 @@ class MainActivity : Activity() {
     /** The SOS screen is showing; keep it until the student closes it. */
     @Volatile private var sosActive = false
 
+    private var tab = 0
+    private var agreedLater = false
+    /** Last seven days, loaded in the background. */
+    @Volatile private var days: List<DayUsage> = emptyList()
+    private var scroll: ScrollView? = null
+    /** One of the four tabs is showing (not a setup step, the SOS screen or a request). */
+    private var onTab = false
+    private var insetPad = intArrayOf(0, 0, 0, 0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(Ui.theme(this))
         super.onCreate(savedInstanceState)
+        tab = savedInstanceState?.getInt("tab") ?: 0
         ui = Ui(this)
         prefs = Prefs(this)
         if (intent?.action == ACTION_SOS) sosRequested = true
         if (intent?.action == ACTION_INSTALL_UPDATE) installRequested = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -88,127 +112,165 @@ class MainActivity : Activity() {
             return
         }
         if (!prefs.safetyAsked) { showSafety(); return }
+        if (!prefs.controlsAccepted && !agreedLater) { showNewControls(); return }
         if (!prefs.backgroundAsked && !runsInBackground()) { showBackground(); return }
         if (!prefs.updatesAsked && Updater.enabled && !Updater.canInstall(this)) { showUpdates(); return }
-        showHome(autoSync = System.currentTimeMillis() - prefs.lastSyncAt > 15 * 60 * 1000L)
+        showTab()
+        loadInBackground()
         if (sosRequested) {
             sosRequested = false
             confirmSos()
         } else if (installRequested) {
             installRequested = false
+            tab = 3
+            showTab()
             installUpdate()
         }
     }
 
-    private fun setScreen(content: LinearLayout) {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(ui.bg)
+    private fun setScreen(content: LinearLayout, nav: View? = null, keepScroll: Boolean = false) {
+        val y = if (keepScroll) scroll?.scrollY ?: 0 else 0
+        val sv = ScrollView(this).apply {
             isFillViewport = true
             addView(content)
         }
+        scroll = sv
+        onTab = nav != null
+        val root = ui.column().apply {
+            setBackgroundColor(ui.bg)
+            setPadding(insetPad[0], insetPad[1], insetPad[2], insetPad[3])
+            addView(sv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            if (nav != null) { addView(ui.divider()); addView(nav, ui.fullWidth()) }
+        }
         // Keep content clear of the status bar / navigation bar (Android 15 draws edge-to-edge).
-        scroll.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            insetPad = if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                intArrayOf(bars.left, bars.top, bars.right, bars.bottom)
             } else {
                 @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
+            v.setPadding(insetPad[0], insetPad[1], insetPad[2], insetPad[3])
             insets
         }
-        setContentView(scroll)
-        scroll.requestApplyInsets()
+        setContentView(root)
+        root.requestApplyInsets()
+        if (y > 0) sv.post { sv.scrollTo(0, y) }
     }
 
-    private fun bullets(card: LinearLayout, items: List<String>) = items.forEach { card.addView(ui.body("•  $it")) }
+    /** A setup step: what it is, why, and what to tap. */
+    private fun setupPage(step: Int, title: String, text: String): LinearLayout {
+        val col = ui.column(24)
+        if (step > 0) {
+            col.addView(ui.steps(step, 5), ui.fullWidth())
+            col.addView(ui.gap(10))
+            col.addView(ui.small("Step $step of 5"))
+        }
+        col.addView(ui.gap(6))
+        col.addView(ui.title(title))
+        col.addView(ui.gap(10))
+        col.addView(ui.body(text))
+        col.addView(ui.gap(18))
+        return col
+    }
+
+    private fun section(title: String, items: List<String>): LinearLayout = ui.column().apply {
+        addView(ui.heading(title))
+        addView(ui.gap(6))
+        items.forEach { t ->
+            addView(ui.divider())
+            addView(ui.body(t).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) })
+        }
+        addView(ui.gap(18))
+    }
+
+    private fun numbered(items: List<String>): LinearLayout = ui.panel().apply {
+        items.forEachIndexed { i, t ->
+            addView(ui.row().apply {
+                gravity = Gravity.TOP
+                setPadding(0, ui.dp(5), 0, ui.dp(5))
+                addView(ui.label("${i + 1}", 15.5f, ui.accent, ui.semibold), LinearLayout.LayoutParams(ui.dp(24), LinearLayout.LayoutParams.WRAP_CONTENT))
+                addView(ui.body(t), ui.weight())
+            }, ui.fullWidth())
+        }
+    }
 
     // ---------- 1. Consent ----------
 
+    private val mentorCan = listOf(
+        "Set quiet hours, like bedtime or study time, when only the apps they allow will open.",
+        "Set a daily time limit for the whole phone or for single apps.",
+        "Block apps and websites.",
+        "Answer when you ask for more time.",
+    )
+    private val mentorSees = listOf(
+        "Screen time, unlocks and use after midnight, per day",
+        "Time in your top 20 apps, and your top websites in Chrome and similar browsers: site names only, like youtube.com",
+        "Whether WellShare's permissions are on",
+        "Your name, roll number and phone model",
+        "Your location, only when you press SOS",
+    )
+    private val neverCollected = listOf(
+        "Messages, photos, contacts or call logs",
+        "Full web addresses, searches, passwords, or what you type, watch or read",
+        "Your location at any other time",
+    )
+    private val alwaysWorks = "Phone calls, SMS, the alarm clock, Settings and SOS always work."
+
     private fun showConsent() {
-        val col = ui.column(24)
-        col.addView(ui.small("STEP 1 OF 5"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Share your phone use with your mentor"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("WellShare sends a summary of your phone use to your mentor's dashboard every hour, so you can talk about it together. You see the same numbers in this app."))
-        col.addView(ui.gap(16))
-
-        val shared = ui.card()
-        shared.addView(ui.heading("What your mentor sees"))
-        shared.addView(ui.gap(8))
-        bullets(shared, listOf(
-            "Screen time, unlocks and use after midnight, per day",
-            "Time spent in each of your top 20 apps",
-            "Your top websites per day in Chrome and similar browsers: site names only, like youtube.com",
-            "Whether WellShare's permissions are switched on",
-            "Your name, roll number and phone model",
-            "Your location, only when you press SOS",
-        ))
-        col.addView(shared, ui.fullWidth())
-        col.addView(ui.gap(12))
-
-        val can = ui.card()
-        can.addView(ui.heading("What your mentor can do"))
-        can.addView(ui.gap(8))
-        bullets(can, listOf(
-            "Set daily time limits on apps. When a limit runs out, WellShare closes that app until midnight.",
-            "Calls, messages, Settings and WellShare are never blocked.",
-        ))
-        col.addView(can, ui.fullWidth())
-        col.addView(ui.gap(12))
-
-        val notShared = ui.card()
-        notShared.addView(ui.heading("Never collected"))
-        notShared.addView(ui.gap(8))
-        bullets(notShared, listOf(
-            "Messages, photos, contacts or call logs",
-            "Full web addresses, searches, or what you type, watch or read",
-            "Passwords",
-            "Your location at any other time",
-        ))
-        col.addView(notShared, ui.fullWidth())
-        col.addView(ui.gap(16))
-
+        val col = setupPage(1, "Share your phone use with your mentor",
+            "WellShare sends a summary of your phone use to your mentor every hour, so you can talk about it together. You see the same numbers here.")
+        col.addView(section("What your mentor sees", mentorSees), ui.fullWidth())
+        col.addView(section("What your mentor can do", mentorCan + alwaysWorks), ui.fullWidth())
+        col.addView(section("Never collected", neverCollected), ui.fullWidth())
         val agree = CheckBox(this).apply {
-            text = "I agree to share this with my mentor. I can stop at any time; my mentor will see that I stopped."
+            text = "I agree. $HOW_TO_STOP"
             setTextColor(ui.ink)
-            textSize = 15f
+            typeface = ui.regular
+            textSize = 15.5f
+            minHeight = ui.dp(48)
             buttonTintList = android.content.res.ColorStateList.valueOf(ui.accent)
         }
         col.addView(agree)
-        col.addView(ui.gap(16))
+        col.addView(ui.gap(14))
         col.addView(ui.button("Continue") {
             if (!agree.isChecked) {
                 toast("Please tick the box to agree first.")
             } else {
                 prefs.consented = true
+                prefs.controlsAccepted = true
                 render()
             }
         }, ui.fullWidth())
         setScreen(col)
     }
 
+    /** For students who joined before version 1.0: the mentor can now do more, so ask again. */
+    private fun showNewControls() {
+        val col = setupPage(0, "What's new in WellShare",
+            "WellShare has a new look, and your mentor has new tools. They only start working on this phone after you agree.")
+        col.addView(section("Your mentor can now", mentorCan), ui.fullWidth())
+        col.addView(ui.small(alwaysWorks + " What WellShare collects hasn't changed. If you don't agree, your mentor will see that the new controls aren't active. $HOW_TO_STOP"))
+        col.addView(ui.gap(20))
+        col.addView(ui.button("I agree") {
+            prefs.controlsAccepted = true
+            render()
+            runSync {}
+        }, ui.fullWidth())
+        col.addView(ui.gap(10))
+        col.addView(ui.button("Not now", primary = false) { agreedLater = true; render() }, ui.fullWidth())
+        setScreen(col)
+    }
+
     // ---------- 2. Usage access ----------
 
     private fun showUsageAccess() {
-        val col = ui.column(24)
-        col.addView(ui.small("STEP 2 OF 5"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Allow usage access"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("Android keeps the screen-time record that Digital Wellbeing shows. WellShare needs permission to read it."))
-        col.addView(ui.gap(16))
-        val steps = ui.card()
-        steps.addView(ui.body("1.  Tap the button below"))
-        steps.addView(ui.body("2.  Find and tap WellShare in the list"))
-        steps.addView(ui.body("3.  Turn on \"Permit usage access\""))
-        steps.addView(ui.body("4.  Press back to return here"))
-        col.addView(steps, ui.fullWidth())
-        col.addView(ui.gap(20))
+        val col = setupPage(2, "Allow usage access", "Android keeps the screen-time record that Digital Wellbeing shows. WellShare needs permission to read it.")
+        col.addView(numbered(listOf("Tap the button below", "Find WellShare in the list and tap it", "Turn on \"Permit usage access\"", "Come back here")), ui.fullWidth())
+        col.addView(ui.gap(18))
         col.addView(ui.button("Open usage access settings") { openUsageSettings() }, ui.fullWidth())
-        col.addView(ui.gap(20))
+        col.addView(ui.gap(28))
         col.addView(restrictedHelp(), ui.fullWidth())
         setScreen(col)
     }
@@ -224,19 +286,12 @@ class MainActivity : Activity() {
     }
 
     /** Android 13+ blocks some switches for apps installed from a downloaded APK until the user allows it. */
-    private fun restrictedHelp(): LinearLayout {
-        val c = ui.card()
-        c.addView(ui.heading("Switch greyed out?"))
-        c.addView(ui.gap(6))
-        c.addView(ui.body("If you see \"Restricted setting\", Android is being careful because you installed WellShare from a download. To allow it:"))
-        c.addView(ui.gap(6))
-        c.addView(ui.body("1.  Tap \"Open app info\" below"))
-        c.addView(ui.body("2.  Tap ⋮ (top-right corner)"))
-        c.addView(ui.body("3.  Tap \"Allow restricted settings\" and confirm"))
-        c.addView(ui.body("4.  Come back and try again"))
-        c.addView(ui.gap(12))
-        c.addView(ui.button("Open app info", primary = false) { openAppInfo() }, ui.fullWidth())
-        return c
+    private fun restrictedHelp(): LinearLayout = ui.column().apply {
+        addView(ui.heading("Switch greyed out?"))
+        addView(ui.gap(4))
+        addView(ui.small("Android does this for apps installed from a download. Tap \"Open app info\", then ⋮ in the top corner, then \"Allow restricted settings\". After that, try again."))
+        addView(ui.gap(12))
+        addView(ui.button("Open app info", primary = false) { openAppInfo() }, ui.fullWidth())
     }
 
     private fun openAppInfo() {
@@ -250,32 +305,11 @@ class MainActivity : Activity() {
     // ---------- 3. Accessibility (app timers + websites) ----------
 
     private fun showAccessibility() {
-        val col = ui.column(24)
-        col.addView(ui.small("STEP 3 OF 5"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Turn on app timers and website tracking"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("Your mentor can set daily limits on apps and sees your top websites. Android's Accessibility setting lets WellShare do this."))
-        col.addView(ui.gap(16))
-        val what = ui.card()
-        what.addView(ui.heading("What WellShare does with it"))
-        what.addView(ui.gap(8))
-        bullets(what, listOf(
-            "Reads the site name in the browser's address bar, like youtube.com. Never the full address, your searches or the page.",
-            "Closes an app when your mentor's daily limit for it runs out.",
-            "Nothing else. It doesn't read messages, passwords or what you type.",
-        ))
-        col.addView(what, ui.fullWidth())
-        col.addView(ui.gap(12))
-        val steps = ui.card()
-        steps.addView(ui.body("1.  Tap the button below"))
-        steps.addView(ui.body("2.  Tap \"Installed apps\" or \"Downloaded apps\" (some phones skip this)"))
-        steps.addView(ui.body("3.  Tap WellShare and turn on \"Use WellShare\", then Allow"))
-        steps.addView(ui.body("4.  Press back to return here"))
-        col.addView(steps, ui.fullWidth())
-        col.addView(ui.gap(20))
+        val col = setupPage(3, "Turn on limits and quiet hours", "Android's Accessibility setting lets WellShare close apps and websites when your mentor's rules say so, and note the site name in your browser. It never reads messages, passwords or what you type.")
+        col.addView(numbered(listOf("Tap the button below", "Tap \"Installed apps\" or \"Downloaded apps\" (some phones skip this)", "Tap WellShare, turn on \"Use WellShare\", then Allow", "Come back here")), ui.fullWidth())
+        col.addView(ui.gap(18))
         col.addView(ui.button("Open Accessibility settings") { openAccessibilitySettings() }, ui.fullWidth())
-        col.addView(ui.gap(20))
+        col.addView(ui.gap(28))
         col.addView(restrictedHelp(), ui.fullWidth())
         setScreen(col)
     }
@@ -291,17 +325,11 @@ class MainActivity : Activity() {
     // ---------- 4. Register ----------
 
     private fun showRegister() {
-        val col = ui.column(24)
-        col.addView(ui.small("STEP 4 OF 5"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Join your mentor's group"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("This phone will be linked to you only. One phone can belong to one participant, even if it has several user profiles."))
+        val col = setupPage(4, "Join your mentor's group", "This phone will be linked to you only. One phone can belong to one student.")
         prefs.lastError?.let {
-            col.addView(ui.gap(12))
             col.addView(ui.small(it, ui.warn))
+            col.addView(ui.gap(12))
         }
-        col.addView(ui.gap(20))
 
         val code = ui.input("Group code (from your mentor)", caps = true)
         val name = ui.input("Full name")
@@ -340,6 +368,7 @@ class MainActivity : Activity() {
                     prefs.groupName = reg.groupName
                     prefs.sosPhone = reg.sosPhone
                     prefs.limits = reg.limits
+                    RulesStore.save(this, reg.rules)
                     prefs.lastError = null
                     Sync.schedule(this)
                     main.post {
@@ -373,25 +402,14 @@ class MainActivity : Activity() {
     }.toTypedArray()
 
     private fun showSafety() {
-        val col = ui.column(24)
-        col.addView(ui.small("STEP 5 OF 5"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Set up SOS"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("In an emergency, the SOS button calls your mentor straight away and sends them an alert with your location."))
-        col.addView(ui.gap(16))
-        val card = ui.card()
-        card.addView(ui.heading("WellShare will ask to"))
-        card.addView(ui.gap(8))
-        bullets(card, listOf(
-            "Make phone calls: so SOS can call your mentor without extra taps",
-            "Use your location: only at the moment you press SOS",
-            "Show notifications: a small notice that sharing is on, with an SOS button",
-        ))
-        col.addView(card, ui.fullWidth())
-        col.addView(ui.gap(20))
+        val col = setupPage(5, "Set up SOS", "In an emergency, the SOS button calls your mentor straight away and sends them an alert with your location.")
+        col.addView(section("WellShare will ask to", listOf(
+            "Make phone calls, so SOS can call your mentor without extra taps",
+            "Use your location, only at the moment you press SOS",
+            "Show notifications, for the quick SOS button and answers from your mentor",
+        )), ui.fullWidth())
         col.addView(ui.button("Allow") { requestPermissions(safetyPermissions(), REQ_SAFETY) }, ui.fullWidth())
-        col.addView(ui.gap(12))
+        col.addView(ui.gap(10))
         col.addView(ui.button("Skip for now", primary = false) {
             prefs.safetyAsked = true
             render()
@@ -425,28 +443,18 @@ class MainActivity : Activity() {
     }
 
     private fun showBackground() {
-        val col = ui.column(24)
-        col.addView(ui.small("ALMOST DONE"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Let WellShare run in the background"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("So your reports reach your mentor automatically every hour, without you opening the app. " +
-            "Android otherwise delays apps you don't open often, sometimes for days."))
-        col.addView(ui.gap(16))
+        val col = setupPage(0, "Let WellShare run in the background",
+            "So your reports go out every hour and your mentor's answers reach you quickly. Android otherwise delays apps you don't open often, sometimes for days.")
         col.addView(ui.button("Allow") { askBackground() }, ui.fullWidth())
-        col.addView(ui.gap(16))
-        val oem = ui.card()
-        oem.addView(ui.heading("Xiaomi, Redmi, Poco, Realme, Oppo, Vivo or OnePlus?"))
-        oem.addView(ui.gap(6))
-        oem.addView(ui.body("These phones have an extra battery saver. After tapping Allow:"))
-        oem.addView(ui.gap(6))
-        oem.addView(ui.body("1.  Tap \"Open app info\" below"))
-        oem.addView(ui.body("2.  Battery (or Battery saver) → No restrictions / Unrestricted"))
-        oem.addView(ui.body("3.  If you see \"Autostart\", turn it on"))
-        oem.addView(ui.gap(12))
-        oem.addView(ui.button("Open app info", primary = false) { openAppInfo() }, ui.fullWidth())
-        col.addView(oem, ui.fullWidth())
-        col.addView(ui.gap(16))
+        col.addView(ui.gap(28))
+        col.addView(ui.heading("Xiaomi, Redmi, Poco, Realme, Oppo, Vivo or OnePlus?"))
+        col.addView(ui.gap(4))
+        col.addView(ui.small("These phones have an extra battery saver. After tapping Allow:"))
+        col.addView(ui.gap(10))
+        col.addView(numbered(listOf("Tap \"Open app info\" below", "Battery (or Battery saver), then No restrictions or Unrestricted", "If you see \"Autostart\", turn it on")), ui.fullWidth())
+        col.addView(ui.gap(12))
+        col.addView(ui.button("Open app info", primary = false) { openAppInfo() }, ui.fullWidth())
+        col.addView(ui.gap(10))
         col.addView(ui.button("Done", primary = false) {
             prefs.backgroundAsked = true
             render()
@@ -466,26 +474,17 @@ class MainActivity : Activity() {
     }
 
     private fun showUpdates() {
-        val col = ui.column(24)
-        col.addView(ui.small("ONE LAST THING"))
-        col.addView(ui.gap(6))
-        col.addView(ui.title("Get updates automatically"))
-        col.addView(ui.gap(12))
-        col.addView(ui.body("New versions of WellShare will install by themselves, so you never have to download the app again. " +
-            "Android asks you to allow this once."))
-        col.addView(ui.gap(12))
-        val card = ui.card()
-        bullets(card, listOf(
+        val col = setupPage(0, "Get updates automatically",
+            "New versions of WellShare install by themselves, so you never have to download a file again. Android asks you to allow this once.")
+        col.addView(section("Good to know", listOf(
             "WellShare only installs its own updates, from your programme's official page.",
-            "Each update is checked before it installs, and Android only accepts it if it is signed by the same key as this app.",
+            "Each update is checked before it installs, and Android only accepts it if it is signed with the same key as this app.",
             "Your registration and history are kept.",
-        ))
-        col.addView(card, ui.fullWidth())
-        col.addView(ui.gap(16))
-        col.addView(ui.button("Allow") { openInstallPermission() }, ui.fullWidth())
-        col.addView(ui.gap(8))
+        )), ui.fullWidth())
         col.addView(ui.small("On the next screen, turn on \"Allow from this source\", then come back."))
-        col.addView(ui.gap(16))
+        col.addView(ui.gap(12))
+        col.addView(ui.button("Allow") { openInstallPermission() }, ui.fullWidth())
+        col.addView(ui.gap(10))
         col.addView(ui.button("Skip for now", primary = false) {
             prefs.updatesAsked = true
             render()
@@ -499,246 +498,459 @@ class MainActivity : Activity() {
         Thread {
             val started = try { Updater.installReady(this) } catch (_: Exception) { false }
             if (!started) Updater.check(this)
-            main.post { if (!sosActive && visible) render() }
+            redraw()
         }.start()
+        watchUpdate()
+    }
+
+    /** Redraws the update section while a download is running. */
+    private fun watchUpdate() {
+        main.postDelayed({
+            if (sosActive || !visible || !onTab || tab != 3) return@postDelayed
+            val busy = Updater.progress >= 0 || updateState(Updater.status(this)) in setOf(Updater.State.DOWNLOADING, Updater.State.INSTALLING)
+            showTab()
+            if (busy) watchUpdate()
+        }, 700)
+    }
+
+    /** A download or install that was interrupted long ago isn't still running. */
+    private fun updateState(st: Updater.Status): Updater.State {
+        val running = st.state == Updater.State.DOWNLOADING || st.state == Updater.State.INSTALLING
+        return if (running && Updater.progress < 0 && System.currentTimeMillis() - st.checkedAt > 10 * 60 * 1000L) Updater.State.IDLE else st.state
     }
 
     private fun updateText(st: Updater.Status): String {
-        val v = "Version ${BuildConfig.VERSION_NAME}"
         val latest = st.latestName ?: "new"
-        val checked = if (st.checkedAt > 0)
-            " · checked " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(st.checkedAt)) else ""
-        val line = when (st.state) {
-            Updater.State.IDLE -> "$v · updates install by themselves"
-            Updater.State.UP_TO_DATE -> "$v · up to date$checked"
-            Updater.State.NOT_PUBLISHED -> "$v · no newer version yet$checked"
-            Updater.State.DOWNLOADING -> "$v · downloading version $latest…"
-            Updater.State.INSTALLING -> "$v · installing version $latest…"
-            Updater.State.NEEDS_TAP -> "$v · version $latest is ready to install"
-            Updater.State.NEEDS_REINSTALL -> "$v · ${st.message ?: "version $latest must be installed by hand once."}"
-            Updater.State.FAILED -> "$v · ${st.message ?: "Update failed."} WellShare will try again later."
+        val pct = Updater.progress
+        return when (updateState(st)) {
+            Updater.State.IDLE -> "Updates install by themselves"
+            Updater.State.UP_TO_DATE, Updater.State.NOT_PUBLISHED -> "You have the latest version"
+            Updater.State.DOWNLOADING -> if (pct >= 0) "Downloading version $latest, $pct%" else "Downloading version $latest"
+            Updater.State.INSTALLING -> "Installing version $latest. WellShare will close for a few seconds."
+            Updater.State.NEEDS_TAP -> "Version $latest is ready"
+            Updater.State.NEEDS_REINSTALL -> st.message ?: "Version $latest must be installed by hand once."
+            Updater.State.FAILED -> "${st.message ?: "The update failed."} WellShare will try again later."
         }
-        val recent = st.updatedTo == BuildConfig.VERSION_NAME && System.currentTimeMillis() - st.updatedAt < 3 * 24 * 3600 * 1000L
-        return if (recent) "$line\nUpdated automatically on " +
-            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(st.updatedAt)) else line
     }
 
-    private fun updateCard(): LinearLayout {
-        val st = Updater.status(this)
-        val card = ui.card()
-        card.addView(ui.heading("App updates"))
-        card.addView(ui.gap(4))
-        val line = ui.small(updateText(st))
-        card.addView(line)
-        if (st.state == Updater.State.NEEDS_TAP) {
-            card.addView(ui.gap(12))
-            card.addView(ui.button("Install version ${st.latestName ?: "update"}") { installUpdate() }, ui.fullWidth())
+    private fun updateSection(): LinearLayout = ui.column().apply {
+        val st = Updater.status(this@MainActivity)
+        val fresh = st.updatedTo == BuildConfig.VERSION_NAME && System.currentTimeMillis() - st.updatedAt < 3 * 24 * 3600 * 1000L
+        addView(ui.heading("Updates"))
+        addView(ui.gap(4))
+        addView(ui.body("Version ${BuildConfig.VERSION_NAME}"))
+        addView(ui.small(updateText(st), if (st.state == Updater.State.FAILED || st.state == Updater.State.NEEDS_REINSTALL) ui.warn else ui.muted))
+        if (Updater.progress >= 0) {
+            addView(ui.gap(8))
+            addView(ui.meter(Updater.progress / 100f))
         }
-        if (st.state == Updater.State.NEEDS_REINSTALL) {
-            Updater.releasesPage?.let { page ->
-                card.addView(ui.gap(12))
-                card.addView(ui.button("Open download page", primary = false) {
+        if (fresh) addView(ui.small("Updated automatically on ${whenText(st.updatedAt)}"))
+        else if (st.checkedAt > 0) addView(ui.small("Last checked ${whenText(st.checkedAt)}"))
+        val notes = Updater.notes(this@MainActivity)
+        if (notes != null && (fresh || st.state in setOf(Updater.State.DOWNLOADING, Updater.State.INSTALLING, Updater.State.NEEDS_TAP))) {
+            addView(ui.gap(10))
+            addView(ui.panel().apply { addView(ui.heading("What's new")); addView(ui.gap(4)); addView(ui.small(notes, ui.ink)) }, ui.fullWidth())
+        }
+        addView(ui.gap(12))
+        if (!Updater.canInstall(this@MainActivity)) {
+            addView(ui.banner("Automatic updates are off. Allow them once and you'll never need to download the app again.", "Allow automatic updates") { openInstallPermission() }, ui.fullWidth())
+            addView(ui.gap(10))
+        }
+        when (updateState(st)) {
+            Updater.State.NEEDS_TAP -> addView(ui.button("Install update") { installUpdate() }, ui.fullWidth())
+            Updater.State.NEEDS_REINSTALL -> Updater.releasesPage?.let { page ->
+                addView(ui.button("Open download page") {
                     try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) } catch (_: ActivityNotFoundException) {}
                 }, ui.fullWidth())
             }
+            Updater.State.DOWNLOADING, Updater.State.INSTALLING -> {}
+            else -> {
+                lateinit var check: View
+                check = ui.button("Check for updates", primary = false) { check.isEnabled = false; checkForUpdate() }
+                addView(check, ui.fullWidth())
+            }
         }
-        if (!Updater.canInstall(this)) {
-            card.addView(ui.gap(12))
-            card.addView(ui.small("Allow WellShare to install its own updates, so you never need to download the app again.", ui.warn))
-            card.addView(ui.gap(8))
-            card.addView(ui.button("Allow automatic updates", primary = false) { openInstallPermission() }, ui.fullWidth())
-        }
-        card.addView(ui.gap(12))
-        lateinit var check: View
-        check = ui.button("Check for updates", primary = false) {
-            check.isEnabled = false
-            line.text = "Checking…"
-            Thread {
-                Updater.check(this)
-                main.post { if (!sosActive && visible) render() }
-            }.start()
-        }
-        card.addView(check, ui.fullWidth())
-        return card
     }
 
-    // ---------- Home: the student's own report ----------
+    private fun checkForUpdate() {
+        Thread {
+            Updater.check(this)
+            redraw()
+        }.start()
+        watchUpdate()
+    }
 
-    private fun showHome(autoSync: Boolean) {
+    private fun whenText(t: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(t))
+
+    // ---------- The four tabs ----------
+
+    private fun showTab(next: Int = tab) {
+        val same = next == tab
+        tab = next
+        val col = ui.column()
+        col.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(28))
+        if (tab == 0) greeting(col)
+        else {
+            // On the other tabs SOS stays one tap away in the corner.
+            col.addView(ui.row().apply {
+                addView(ui.title(listOf("Home", "Activity", "Rules", "Settings")[tab]), ui.weight())
+                addView(ui.sosButton("SOS", 44) { confirmSos() }, LinearLayout.LayoutParams(ui.dp(80), ui.dp(44)))
+            }, ui.fullWidth())
+            col.addView(ui.gap(14))
+        }
+        when (tab) { 0 -> homeTab(col); 1 -> activityTab(col); 2 -> rulesTab(col); else -> settingsTab(col) }
+        setScreen(col, navBar(), keepScroll = same)
+    }
+
+    private fun navBar(): View = ui.row().apply {
+        setBackgroundColor(ui.surface)
+        setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+        val items = listOf("Home" to R.drawable.ic_home, "Activity" to R.drawable.ic_activity, "Rules" to R.drawable.ic_rules, "Settings" to R.drawable.ic_settings)
+        items.forEachIndexed { i, (name, res) ->
+            val on = i == tab
+            addView(ui.column().apply {
+                gravity = Gravity.CENTER
+                minimumHeight = ui.dp(54)
+                addView(ui.icon(res, if (on) ui.accent else ui.muted, 23))
+                addView(ui.label(name, 12.5f, if (on) ui.accent else ui.muted, ui.medium).apply { gravity = Gravity.CENTER })
+                isSelected = on
+                contentDescription = name
+                isClickable = true
+                setOnClickListener { showTab(i) }
+            }, ui.weight())
+        }
+    }
+
+    @Deprecated("Activity API")
+    override fun onBackPressed() {
+        when {
+            sosActive -> {} // leave the SOS screen with its own button
+            prefs.isRegistered && prefs.safetyAsked && !onTab -> showTab()
+            onTab && tab != 0 -> showTab(0)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
+    }
+
+    /** Usage totals, new rules, the hourly report and updates, without holding up the screen. */
+    private fun loadInBackground() {
         Sync.schedule(this)
         Notify.showSharing(this)
-        val col = ui.column(20)
-        col.addView(ui.small("${prefs.fullName ?: ""} · ${prefs.rollNo ?: ""}${prefs.groupName?.let { " · $it" } ?: ""}"))
-        col.addView(ui.gap(4))
-        col.addView(ui.title("Your digital wellbeing"))
-        col.addView(ui.gap(16))
+        Thread {
+            if (UsageCollector.hasUsageAccess(this)) try { days = UsageCollector.collect(this, 7) } catch (_: Exception) {}
+            redraw()
+            if (System.currentTimeMillis() - prefs.lastSyncAt > 15 * 60 * 1000L) Sync.run(this) else Sync.refreshRules(this)
+            redraw()
+            try { Updater.checkOnOpen(this) } catch (_: Exception) {}
+            if (Updater.status(this).state != Updater.State.UP_TO_DATE) redraw()
+        }.start()
+    }
 
-        // SOS first, so it is always one tap away.
-        val sosCard = ui.card()
-        sosCard.addView(ui.sosButton("SOS") { confirmSos() }, ui.fullWidth())
-        sosCard.addView(ui.gap(8))
-        sosCard.addView(ui.small(
-            if (prefs.sosPhone != null) "In an emergency: calls your mentor (${prefs.sosPhone}) and sends them your location."
-            else "In an emergency: alerts your mentor with your location. Your mentor hasn't added a phone number yet."
-        ))
-        col.addView(sosCard, ui.fullWidth())
+    /** Redraws the current tab from a background thread, unless the student is busy with something else. */
+    private fun redraw() = main.post {
+        if (sosActive || !visible) return@post
+        if (!prefs.isRegistered) render() else if (onTab) showTab()
+    }
+
+    /** Adds a card with a heading and returns it. */
+    private fun block(col: LinearLayout, title: String, detail: String? = null): LinearLayout = ui.card().also { b ->
+        b.addView(ui.heading(title))
+        if (detail != null) b.addView(ui.small(detail))
+        b.addView(ui.gap(12))
+        col.addView(b, ui.fullWidth())
         col.addView(ui.gap(12))
+    }
 
-        // Anything switched off
-        val usageOn = UsageCollector.hasUsageAccess(this)
-        val watcherOn = Watcher.isEnabled(this)
-        if (!usageOn) {
-            col.addView(ui.banner("Usage access is off, so your screen time isn't being shared. Your mentor can see this.",
-                "Turn on usage access") { openUsageSettings() }, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-        if (!watcherOn) {
-            col.addView(ui.banner("App timers and website tracking are off. Your mentor can see this.",
-                "Turn on in Accessibility") { openAccessibilitySettings() }, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-        if (!runsInBackground()) {
-            col.addView(ui.banner("Automatic sharing may be delayed: Android is limiting WellShare in the background.",
-                "Let WellShare run in the background") { askBackground() }, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-        if (Updater.enabled && Updater.status(this).state == Updater.State.NEEDS_TAP) {
-            col.addView(ui.banner("A new version of WellShare is ready.", "Install update") { installUpdate() }, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-        if (Build.VERSION.SDK_INT >= 33 && !Notify.allowed(this)) {
-            col.addView(ui.banner("Notifications are off, so the quick SOS button isn't in your notification bar.",
-                "Turn on notifications") { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY) }, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
+    private fun banner(col: LinearLayout, text: String, action: String, onClick: () -> Unit) {
+        col.addView(ui.banner(text, action, onClick), ui.fullWidth())
+        col.addView(ui.gap(10))
+    }
 
-        val days = if (usageOn) try { UsageCollector.collect(this, 7) } catch (e: Exception) { emptyList() } else emptyList()
-        val today = days.lastOrNull()
-
-        val todayCard = ui.card()
-        todayCard.addView(ui.small("Screen time today"))
-        todayCard.addView(ui.big(Format.duration(today?.screenSec ?: 0)))
-        todayCard.addView(ui.gap(8))
-        val stats = ui.row()
-        fun stat(label: String, value: String) = ui.column().apply {
-            addView(ui.heading(value)); addView(ui.small(label))
-        }
-        fun weight() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        stats.addView(stat("unlocks", today?.unlocks?.toString() ?: "–"), weight())
-        stats.addView(stat("after midnight", Format.duration(today?.nightSec ?: 0)), weight())
-        val weekAvg = if (days.isNotEmpty()) days.sumOf { it.screenSec } / days.size else 0
-        stats.addView(stat("7-day average", Format.duration(weekAvg)), weight())
-        todayCard.addView(stats, ui.fullWidth())
-        col.addView(todayCard, ui.fullWidth())
-        col.addView(ui.gap(12))
-
-        // App timers set by the mentor
-        val limits = prefs.limits
-        if (limits.isNotEmpty()) {
-            val lc = ui.card()
-            lc.addView(ui.heading("App timers from your mentor"))
-            lc.addView(ui.gap(4))
-            lc.addView(ui.small(if (watcherOn) "When a timer runs out, the app closes until midnight." else "Timers aren't working: turn on WellShare in Accessibility."))
-            lc.addView(ui.gap(10))
-            for (l in limits.sortedBy { it.name.lowercase() }) {
-                val used = today?.apps?.firstOrNull { it.pkg == l.pkg }?.sec ?: 0L
-                val allowed = l.minutes * 60L
-                val frac = used.toFloat() / allowed
-                val r = ui.row()
-                r.addView(ui.body(l.name).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                r.addView(ui.small(
-                    if (used >= allowed) "Time's up · opens after midnight"
-                    else "${Format.duration(used)} of ${Format.duration(allowed)}",
-                    if (used >= allowed) ui.error else ui.muted,
-                ).apply { gravity = Gravity.END })
-                lc.addView(r, ui.fullWidth())
-                lc.addView(ui.gap(4))
-                lc.addView(ui.meter(frac, if (frac >= 1f) ui.error else if (frac >= 0.8f) ui.warn else ui.accent))
-                lc.addView(ui.gap(10))
-            }
-            col.addView(lc, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-
-        if (days.isNotEmpty()) {
-            val week = ui.card()
-            week.addView(ui.heading("Last 7 days"))
-            week.addView(ui.gap(12))
-            val labels = days.map { it.day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()) }
-            week.addView(WeekChart(this, ui, days.map { it.screenSec }, labels), ui.fullWidth())
-            col.addView(week, ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-
-        // Top 5 apps today
-        val apps = ui.card()
-        apps.addView(ui.heading("Top apps today"))
-        apps.addView(ui.gap(10))
-        val top = today?.apps?.take(5).orEmpty()
-        if (top.isEmpty()) apps.addView(ui.small("No app use recorded yet today."))
-        val maxSec = top.firstOrNull()?.sec?.coerceAtLeast(1) ?: 1
-        top.forEach { a ->
-            val r = ui.row()
-            r.addView(ui.body(a.name).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            r.addView(ui.small(Format.duration(a.sec)).apply { gravity = Gravity.END })
-            apps.addView(r, ui.fullWidth())
-            apps.addView(ui.gap(4))
-            apps.addView(ui.meter(a.sec.toFloat() / maxSec))
-            apps.addView(ui.gap(10))
-        }
-        col.addView(apps, ui.fullWidth())
-        col.addView(ui.gap(12))
-
-        // Top 5 websites today
-        val webs = ui.card()
-        webs.addView(ui.heading("Top websites today"))
-        webs.addView(ui.gap(4))
-        webs.addView(ui.small("Chrome and similar browsers · site names only"))
-        webs.addView(ui.gap(10))
-        val sites = SitesStore(this).top(LocalDate.now(), 5)
-        if (!watcherOn) webs.addView(ui.small("Website tracking is off."))
-        else if (sites.isEmpty()) webs.addView(ui.small("No websites recorded yet today."))
-        val maxSite = sites.firstOrNull()?.second?.coerceAtLeast(1) ?: 1
-        sites.forEach { (domain, sec) ->
-            val r = ui.row()
-            r.addView(ui.body(domain).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            r.addView(ui.small(Format.duration(sec)).apply { gravity = Gravity.END })
-            webs.addView(r, ui.fullWidth())
-            webs.addView(ui.gap(4))
-            webs.addView(ui.meter(sec.toFloat() / maxSite))
-            webs.addView(ui.gap(10))
-        }
-        col.addView(webs, ui.fullWidth())
-        col.addView(ui.gap(12))
-
-        val syncLine = ui.small(syncText())
-        col.addView(syncLine)
-        col.addView(ui.gap(12))
-        lateinit var syncBtn: View
-        syncBtn = ui.button("Sync now", primary = false) {
-            syncBtn.isEnabled = false
-            syncLine.text = "Sending…"
-            runSync { syncBtn.isEnabled = true; syncLine.text = syncText() }
-        }
-        col.addView(syncBtn, ui.fullWidth())
-        col.addView(ui.gap(16))
-        col.addView(ui.small("WellShare shares automatically about every hour when you're online. You don't need to press anything. " +
-            "Numbers can differ slightly from Digital Wellbeing because each counts screen-on time a little differently."))
-        col.addView(ui.gap(16))
-        if (Updater.enabled) {
-            col.addView(updateCard(), ui.fullWidth())
-            col.addView(ui.gap(12))
-        }
-        col.addView(ui.label("Stop sharing on this phone", 14f, ui.error).apply {
-            setPadding(0, ui.dp(8), 0, ui.dp(8))
-            setOnClickListener { confirmStop() }
+    private fun greeting(col: LinearLayout) {
+        val hour = LocalDateTime.now().hour
+        val hello = if (hour < 5) "Hello" else if (hour < 12) "Good morning" else if (hour < 17) "Good afternoon" else "Good evening"
+        val first = prefs.fullName.orEmpty().trim().substringBefore(' ')
+        col.addView(ui.title(if (first.isEmpty()) hello else "$hello, $first"))
+        col.addView(ui.small(listOfNotNull(prefs.rollNo, prefs.groupName).joinToString(", ")))
+        col.addView(ui.gap(6))
+        val on = UsageCollector.hasUsageAccess(this)
+        val sent = prefs.lastSyncAt
+        val fresh = sent > 0 && System.currentTimeMillis() - sent < 12 * 3600 * 1000L
+        col.addView(ui.row().apply {
+            addView(ui.dot(if (on && fresh) ui.accent else ui.warn))
+            addView(ui.small(when {
+                !on -> "Not sharing: usage access is off"
+                fresh -> "Sharing with your mentor"
+                sent == 0L -> "Sharing starts with your first report"
+                else -> "No report sent since ${whenText(sent)}"
+            }))
         })
-        setScreen(col)
+        col.addView(ui.gap(14))
+    }
 
-        if (autoSync) {
-            syncLine.text = "Sending…"
-            runSync { syncLine.text = syncText() }
+    private fun homeTab(col: LinearLayout) {
+        val rules = RulesStore.active(this)
+        val now = LocalDateTime.now()
+        val today = days.lastOrNull()
+        val used = today?.screenSec ?: 0L
+
+        if (Updater.enabled && Updater.status(this).state == Updater.State.NEEDS_TAP)
+            banner(col, "Version ${Updater.status(this).latestName ?: ""} of WellShare is ready.", "Install update") { showTab(3); installUpdate() }
+        if (!prefs.controlsAccepted) banner(col, "Your mentor has new tools that aren't active on this phone yet.", "See what's new") { showNewControls() }
+        if (!UsageCollector.hasUsageAccess(this)) banner(col, "Usage access is off, so your screen time isn't shared. Your mentor can see this.", "Turn on usage access") { openUsageSettings() }
+        if (!Watcher.isEnabled(this)) banner(col, "Limits, quiet hours and website tracking are off. Your mentor can see this.", "Turn on in Accessibility") { openAccessibilitySettings() }
+
+        // Hero: today, against the daily limit if there is one, otherwise against an average day
+        val hero = ui.hero()
+        val before = days.dropLast(1).map { it.screenSec }.filter { it > 0 }
+        val usual = if (before.isEmpty()) 0L else before.sum() / before.size
+        val limit = rules.dailyMinutes?.let { RulesMath.allowedToday(it, RulesStore.allowance(this), now.toLocalDate().toString()) }
+        hero.addView(ui.small("Screen time today"))
+        hero.addView(ui.big(if (today == null) "–" else Format.duration(used)))
+        if (limit != null) {
+            val left = limit - used
+            hero.addView(ui.small(if (left > 0) "${Format.duration(left)} left of ${Format.duration(limit)}" else "Your ${Format.duration(limit)} for today are used up", if (left > 0) ui.muted else ui.error))
+            hero.addView(ui.gap(12))
+            hero.addView(ui.meter(used.toFloat() / limit, if (left <= 0) ui.error else if (left < limit / 5) ui.warn else ui.blue))
+        } else if (usual > 0) {
+            hero.addView(ui.small("An average day for you is ${Format.duration(usual)}"))
+            hero.addView(ui.gap(12))
+            hero.addView(ui.meter(used.toFloat() / usual))
         }
+        hero.addView(ui.gap(16))
+        hero.addView(ui.divider())
+        hero.addView(ui.gap(12))
+        hero.addView(ui.row().apply {
+            listOf((today?.unlocks?.toString() ?: "–") to "Unlocks", Format.duration(today?.nightSec ?: 0) to "After midnight", (if (usual > 0) Format.duration(usual) else "–") to "Average day").forEach { (v, k) ->
+                addView(ui.column().apply { addView(ui.label(v, 17f, ui.ink, ui.semibold)); addView(ui.small(k)) }, ui.weight())
+            }
+        }, ui.fullWidth())
+        col.addView(hero, ui.fullWidth())
+        col.addView(ui.gap(12))
+
+        // SOS: always in the same place, big, and explained in one line
+        val sos = ui.sosCard()
+        sos.addView(ui.sosButton("SOS", 60) { confirmSos() }, ui.fullWidth())
+        sos.addView(ui.gap(8))
+        sos.addView(ui.small(if (prefs.sosPhone != null) "Emergency: calls your mentor (${prefs.sosPhone}) and sends your location."
+            else "Emergency: alerts your mentor with your location. They haven't added a phone number yet."))
+        col.addView(sos, ui.fullWidth())
+        col.addView(ui.gap(12))
+
+        if (rules.schedules.isNotEmpty()) {
+            val active = RulesMath.current(rules, now)
+            val next = RulesMath.upcoming(rules, now)
+            val pass = active?.let { RulesStore.allowance(this).passUntil[it.id] } ?: 0L
+            val text = when {
+                active != null && pass > System.currentTimeMillis() -> "${active.name} is paused until ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(pass))}"
+                active != null -> "${active.name} until ${Format.clock(active.end)}"
+                next != null && next.second.toLocalDate() == now.toLocalDate() -> "${next.first.name} starts at ${Format.clock(next.first.start)}"
+                else -> "No more quiet hours today"
+            }
+            block(col, "Quiet hours", text).addView(DayLine(this, ui, rules.schedules, now), ui.fullWidth())
+        }
+
+        // Timers, closest to running out first
+        val day = now.toLocalDate().toString()
+        val timers = rules.limits.sortedByDescending { l -> appUsed(l.pkg).toFloat() / RulesMath.allowedForApp(l, RulesStore.allowance(this), day) }
+        if (timers.isNotEmpty()) {
+            val b = block(col, "App timers", if (Watcher.isEnabled(this)) "Set by your mentor" else "Not working: turn on WellShare in Accessibility")
+            timers.take(3).forEachIndexed { i, l -> if (i > 0) b.addView(ui.gap(14)); b.addView(timerRow(l), ui.fullWidth()) }
+            if (timers.size > 3) b.addView(ui.link("All ${timers.size} timers") { showTab(2) }.apply { setPadding(0, ui.dp(14), 0, 0) })
+        }
+
+        if (days.isNotEmpty()) block(col, "This week").addView(weekChart(), ui.fullWidth())
+        bars(block(col, "Top apps today"), today?.apps?.take(3).orEmpty().map { Triple(it.pkg, it.name, it.sec) }, "No app use recorded yet today.")
+        val sites = SitesStore(this).top(LocalDate.now(), 3)
+        if (sites.isNotEmpty()) bars(block(col, "Top websites today"), sites.map { Triple(null, it.first, it.second) }, "")
+
+        col.addView(ui.row().apply {
+            addView(ui.icon(R.drawable.ic_sync, ui.muted, 16).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(8) })
+            addView(ui.small(if (prefs.lastSyncAt == 0L) "Not sent yet" else "Last sent ${whenText(prefs.lastSyncAt)}"), ui.weight())
+        }, ui.fullWidth())
+    }
+
+    private fun weekChart() = WeekChart(this, ui, days.map { it.screenSec }, days.map { it.day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()) })
+
+    private fun appUsed(pkg: String): Long = days.lastOrNull()?.apps?.firstOrNull { it.pkg == pkg }?.sec ?: 0L
+
+    private fun timerRow(l: AppLimit, ask: Boolean = false): LinearLayout = ui.row().apply {
+        val used = appUsed(l.pkg)
+        val allowed = RulesMath.allowedForApp(l, RulesStore.allowance(this@MainActivity), LocalDate.now().toString())
+        val left = allowed - used
+        gravity = Gravity.TOP
+        addView(ui.appIcon(l.pkg, l.name))
+        addView(ui.column().apply {
+            val r = ui.row()
+            r.addView(ui.label(l.name, 15f, ui.ink, ui.medium).apply { maxLines = 1 }, ui.weight())
+            r.addView(ui.small(if (left <= 0) "Used up" else "${Format.duration(left)} left", if (left <= 0) ui.error else ui.muted))
+            addView(r, ui.fullWidth())
+            addView(ui.gap(6))
+            addView(ui.meter(used.toFloat() / allowed, if (left <= 0) ui.error else if (left < allowed / 5) ui.warn else ui.blue))
+            addView(ui.gap(4))
+            addView(ui.small("${Format.duration(used)} of ${Format.duration(allowed)}"))
+            if (ask && left <= 0) addView(askLink("app", l.pkg, l.name))
+        }, ui.weight())
+    }
+
+    /** "Ask for more time", or where the request stands. */
+    private fun askLink(kind: String, target: String, name: String): View =
+        if (RulesStore.pending(this, kind, target) != null) ui.small("Waiting for your mentor's answer").apply { setPadding(0, ui.dp(8), 0, 0) }
+        else ui.link("Ask for more time") { showAsk(kind, target, name) }.apply { setPadding(0, ui.dp(10), ui.dp(10), ui.dp(4)) }
+
+    private fun showAsk(kind: String, target: String, name: String) {
+        val col = ui.column(24)
+        col.addView(ui.title(if (kind == "daily") "More screen time today" else "More time for $name"))
+        col.addView(ui.gap(8))
+        col.addView(ui.body("Your mentor gets your request and answers it. Extra time only counts for today.").apply { setTextColor(ui.muted) })
+        col.addView(ui.gap(22))
+        col.addView(AskPanel(this, ui, kind, target, name) { toast("Sent. You'll get a notification when your mentor answers."); showTab() }.view, ui.fullWidth())
+        col.addView(ui.gap(10))
+        col.addView(ui.button("Cancel", primary = false) { showTab() }, ui.fullWidth())
+        setScreen(col)
+    }
+
+    private fun activityTab(col: LinearLayout) {
+        if (days.isNotEmpty()) {
+            val b = ui.hero()
+            b.addView(ui.heading("Last 7 days"))
+            b.addView(ui.small("${Format.duration(days.sumOf { it.screenSec } / days.size)} a day on average"))
+            b.addView(ui.gap(10))
+            b.addView(weekChart(), ui.fullWidth())
+            col.addView(b, ui.fullWidth())
+            col.addView(ui.gap(12))
+        }
+        bars(block(col, "Apps today"), days.lastOrNull()?.apps?.take(8).orEmpty().map { Triple(it.pkg, it.name, it.sec) }, "No app use recorded yet today.")
+        bars(block(col, "Websites today", "Chrome and similar browsers, site names only"), SitesStore(this).top(LocalDate.now(), 8).map { Triple(null, it.first, it.second) },
+            if (Watcher.isEnabled(this)) "No websites recorded yet today." else "Website tracking is off.")
+        col.addView(ui.small("Your mentor sees the same numbers. They can differ a little from Digital Wellbeing, because each counts screen-on time slightly differently."))
+    }
+
+    /** Ranking bars. The first value is the app id, or null for websites. */
+    private fun bars(into: LinearLayout, list: List<Triple<String?, String, Long>>, none: String) {
+        if (list.isEmpty()) { into.addView(ui.small(none)); return }
+        val max = list.first().third.coerceAtLeast(1)
+        list.forEachIndexed { i, (pkg, name, sec) ->
+            if (i > 0) into.addView(ui.gap(12))
+            into.addView(ui.row().apply {
+                if (pkg != null) addView(ui.appIcon(pkg, name, 30))
+                addView(ui.column().apply {
+                    addView(ui.row().apply {
+                        addView(ui.body(name).apply { maxLines = 1 }, ui.weight())
+                        addView(ui.small(Format.duration(sec)))
+                    }, ui.fullWidth())
+                    addView(ui.gap(4))
+                    addView(ui.meter(sec.toFloat() / max))
+                }, ui.weight())
+            }, ui.fullWidth())
+        }
+    }
+
+    private fun rulesTab(col: LinearLayout) {
+        val rules = RulesStore.active(this)
+        col.addView(ui.small("Set by your mentor. $alwaysWorks"))
+        col.addView(ui.gap(14))
+        if (rules.isEmpty) { block(col, "No rules yet", "When your mentor sets quiet hours, limits or blocks, they show up here."); return }
+
+        rules.dailyMinutes?.let { m ->
+            val used = days.lastOrNull()?.screenSec ?: 0L
+            val allowed = RulesMath.allowedToday(m, RulesStore.allowance(this), LocalDate.now().toString())
+            val b = block(col, "Daily screen time", "${Format.duration(used)} of ${Format.duration(allowed)} used today")
+            b.addView(ui.meter(used.toFloat() / allowed, if (used >= allowed) ui.error else ui.blue))
+            b.addView(askLink("daily", "", "screen time"))
+        }
+        if (rules.schedules.isNotEmpty()) {
+            val b = block(col, "Quiet hours", "Only the apps listed open during these times.")
+            val now = LocalDateTime.now()
+            rules.schedules.forEachIndexed { i, s ->
+                if (i > 0) b.addView(ui.divider())
+                val allowed = s.allowed.values.filter { it.isNotBlank() }
+                b.addView(ui.item(s.name, "${Format.days(s.days)}, ${Format.clock(s.start)} to ${Format.clock(s.end)}\n" +
+                    if (allowed.isEmpty()) "No other apps" else "Open: ${allowed.joinToString()}",
+                    right = if (RulesMath.isActive(s, now)) ui.label("On now", 14f, ui.accent, ui.medium) else null), ui.fullWidth())
+                if (RulesMath.isActive(s, now)) b.addView(askLink("schedule", s.id, s.name))
+            }
+        }
+        if (rules.limits.isNotEmpty()) {
+            val b = block(col, "App timers", if (Watcher.isEnabled(this)) null else "Timers aren't working: turn on WellShare in Accessibility.")
+            rules.limits.sortedBy { it.name.lowercase() }.forEachIndexed { i, l -> if (i > 0) b.addView(ui.gap(16)); b.addView(timerRow(l, ask = true), ui.fullWidth()) }
+        }
+        if (rules.blockedApps.isNotEmpty() || rules.blockedSites.isNotEmpty()) {
+            val b = block(col, "Blocked", "These never open. If you need one, talk to your mentor.")
+            rules.blockedApps.entries.sortedBy { it.value.lowercase() }.forEach { (pkg, name) -> b.addView(ui.item(name.ifBlank { pkg }, left = ui.appIcon(pkg, name.ifBlank { pkg })), ui.fullWidth()) }
+            rules.blockedSites.sorted().forEach { b.addView(ui.item(it, left = ui.iconTile(R.drawable.ic_globe)), ui.fullWidth()) }
+        }
+
+        val today = LocalDate.now().toString()
+        val asked = rules.requests.filter { it.day == today }
+        if (asked.isNotEmpty()) {
+            val b = block(col, "Your requests today")
+            asked.forEachIndexed { i, r ->
+                if (i > 0) b.addView(ui.divider())
+                val (text, color) = when (r.status) {
+                    "approved" -> "${Format.duration(r.granted * 60L)} approved" to ui.good
+                    "declined" -> "Declined" to ui.muted
+                    else -> "Waiting" to ui.warn
+                }
+                b.addView(ui.item(if (r.kind == "daily") "Screen time" else r.name, "Asked for ${Format.duration(r.minutes * 60L)}", right = ui.label(text, 14.5f, color, ui.medium)), ui.fullWidth())
+            }
+        }
+    }
+
+    private fun settingsTab(col: LinearLayout) {
+        if (Updater.enabled) {
+            col.addView(ui.card().apply { addView(updateSection(), ui.fullWidth()) }, ui.fullWidth())
+            col.addView(ui.gap(12))
+        }
+
+        val share = block(col, "Sharing", syncText())
+        lateinit var send: View
+        send = ui.button("Send now", primary = false) { send.isEnabled = false; runSync { redraw() } }
+        share.addView(send, ui.fullWidth())
+
+        val perms = block(col, "Permissions", "WellShare needs these to work properly.")
+        var first = true
+        fun perm(icon: Int, name: String, why: String, on: Boolean, fix: () -> Unit) {
+            if (!first) perms.addView(ui.divider())
+            first = false
+            perms.addView(ui.item(name, why, left = ui.iconTile(icon), right = ui.label(if (on) "On" else "Turn on", 14f, if (on) ui.good else ui.warn, ui.semibold), onClick = if (on) null else fix), ui.fullWidth())
+        }
+        perm(R.drawable.ic_activity, "Usage access", "Reads your screen time", UsageCollector.hasUsageAccess(this)) { openUsageSettings() }
+        perm(R.drawable.ic_access, "Accessibility", "Limits, quiet hours, website names", Watcher.isEnabled(this)) { openAccessibilitySettings() }
+        perm(R.drawable.ic_battery, "Background", "Reports and answers arrive on time", runsInBackground()) { askBackground() }
+        perm(R.drawable.ic_bell, "Notifications", "Quick SOS button and answers", Notify.allowed(this)) {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY) else openAppInfo()
+        }
+        perm(R.drawable.ic_download, "Automatic updates", "New versions install by themselves", Updater.canInstall(this)) { openInstallPermission() }
+
+        val look = block(col, "Appearance")
+        val options = listOf("device" to "System", "light" to "Light", "dark" to "Dark")
+        look.addView(ui.row().apply {
+            options.forEachIndexed { i, (key, name) ->
+                addView(ui.choice(name, prefs.appearance == key) { prefs.appearance = key; recreate() },
+                    ui.weight().apply { if (i < options.lastIndex) marginEnd = ui.dp(8) })
+            }
+        }, ui.fullWidth())
+
+        val privacy = block(col, "Privacy")
+        privacy.addView(ui.item("What your mentor sees", "And what is never collected", left = ui.iconTile(R.drawable.ic_lock), onClick = { showPrivacy() }), ui.fullWidth())
+        if (SHOW_STOP_SHARING) {
+            privacy.addView(ui.divider())
+            privacy.addView(ui.item("Stop sharing on this phone", "Your mentor will see that you stopped", left = ui.iconTile(R.drawable.ic_leave, ui.error), onClick = { confirmStop() }), ui.fullWidth())
+        }
+        col.addView(ui.small(listOfNotNull(prefs.fullName, prefs.rollNo, prefs.groupName).joinToString(", ")))
+    }
+
+    private fun showPrivacy() {
+        val col = ui.column(24)
+        col.addView(ui.title("Your privacy"))
+        col.addView(ui.gap(16))
+        col.addView(section("What your mentor sees", mentorSees), ui.fullWidth())
+        col.addView(section("What your mentor can do", mentorCan + alwaysWorks), ui.fullWidth())
+        col.addView(section("Never collected", neverCollected), ui.fullWidth())
+        col.addView(ui.body(HOW_TO_STOP))
+        col.addView(ui.gap(18))
+        col.addView(ui.button("Done", primary = false) { showTab() }, ui.fullWidth())
+        setScreen(col)
     }
 
     private fun runSync(done: () -> Unit) {
@@ -755,13 +967,13 @@ class MainActivity : Activity() {
         prefs.lastError?.let { return it }
         val t = prefs.lastSyncAt
         return if (t == 0L) "Not sent yet."
-        else "Last sent to your mentor: " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(t))
+        else "Last sent ${whenText(t)}. WellShare sends a report about every hour by itself."
     }
 
     private fun confirmStop() {
         AlertDialog.Builder(this)
             .setTitle("Stop sharing?")
-            .setMessage("This phone will stop sending updates, app timers will stop, and your mentor will see that you stopped. " +
+            .setMessage("This phone will stop sending reports, your mentor's rules will stop, and your mentor will see that you stopped. " +
                 "They keep what was already sent. To join again later, register with the same roll number.")
             .setPositiveButton("Stop sharing") { _, _ ->
                 val token = prefs.token
@@ -774,6 +986,9 @@ class MainActivity : Activity() {
                         SitesStore(this).clear()
                         prefs.clearRegistration()
                         prefs.consented = false
+                        prefs.controlsAccepted = false
+                        days = emptyList()
+                        tab = 0
                         prefs.safetyAsked = false
                         prefs.backgroundAsked = false
                         prefs.updatesAsked = false
@@ -804,7 +1019,7 @@ class MainActivity : Activity() {
         sosActive = true
 
         val col = ui.column(24)
-        col.addView(ui.label("SOS", 34f, ui.sos, bold = true))
+        col.addView(ui.label("SOS", 34f, ui.sos, ui.semibold))
         col.addView(ui.gap(12))
         val alertLine = ui.body("Sending an alert to your mentor…")
         val locLine = ui.small(if (Sos.hasLocation(this)) "Getting your location…" else "Location not shared: WellShare isn't allowed to use location.")
@@ -888,7 +1103,7 @@ class MainActivity : Activity() {
                 if (!sosActive) return@Thread
                 try {
                     if (Api.sosSeen(token, device, sosId)) {
-                        main.post { seenLine.setTextColor(ui.accent); seenLine.text = "✓ Your mentor has seen your alert." }
+                        main.post { seenLine.setTextColor(ui.accent); seenLine.text = "Your mentor has seen your alert." }
                         return@Thread
                     }
                 } catch (_: Exception) {}

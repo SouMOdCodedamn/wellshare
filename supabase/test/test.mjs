@@ -272,6 +272,118 @@ ok(!!(await db.query(`select public.register_device('BLOCKA25','No Header','G3',
 await asRole('anon');
 await expectError(`select public._client_ip()`, [], 'permission denied', 'phones cannot call internal helpers');
 
+// ===================== v3: schedules, blocks, daily limit, time requests =====================
+await asRole('anon');
+const s1 = await reg('BLOCKA25', 'Asha Kumari', 'CS101', DEV_A);           // same student, fresh token
+const s2 = await reg('BLOCKA25', 'Nila Roy', 'CS150', H('d'));
+const s3 = await reg('BLOCKB25', 'Meera', 'EE201', DEV_C);
+const rules = async (tok, dev) => (await db.query(`select public.phone_rules($1,$2) as r`, [tok, dev])).rows[0].r;
+
+console.log('v3: rules start empty');
+let ru = await rules(s2.token, H('d'));
+ok(ru.version === 3 && ru.blocked_apps.length === 0 && ru.blocked_sites.length === 0 && ru.schedules.length === 0
+   && ru.daily_minutes === null && ru.requests.length === 0, 'a new phone gets empty rules');
+ok(s1.rules && Array.isArray(s1.rules.schedules), 'registering returns the rules too');
+await expectError(`select public.phone_rules($1,$2)`, [s1.token, DEV_C], 'DEVICE_MISMATCH', 'rules only go to the phone they belong to');
+for (const t of ['block_rules', 'schedules', 'daily_limits', 'time_requests'])
+  await expectError(`select * from ${t}`, [], 'permission denied', `phones cannot read ${t}`);
+await expectError(`select public._rules_for($1)`, [s1.participant_id], 'permission denied', 'phones cannot ask for another student\'s rules');
+
+console.log('v3: blocked apps and websites');
+await asRole('authenticated', M1);
+const block = (grp, pid, kind, value, label) => db.query(`select public.mentor_set_block($1,$2,$3,$4,$5) as id`, [grp, pid, kind, value, label]).then(x => x.rows[0].id);
+const b1id = await block(groupA, null, 'app', 'com.pubg.imobile', 'BGMI');
+ok(b1id === await block(groupA, null, 'app', 'com.pubg.imobile', 'BGMI'), 'blocking twice keeps one rule');
+await block(groupA, null, 'site', 'https://www.Instagram.com/reels?x=1', '');
+const bp = await block(groupA, s1.participant_id, 'site', 'm.example.co.in', '');
+await expectError(`select public.mentor_set_block($1,null,'site','not a site','')`, [groupA], 'BAD_SITE', 'nonsense site rejected');
+await expectError(`select public.mentor_set_block($1,null,'site','localhost','')`, [groupA], 'BAD_SITE', 'a word without a dot is not a site');
+await expectError(`select public.mentor_set_block($1,null,'app','x y','')`, [groupA], 'BAD_APP', 'invalid app id rejected');
+await expectError(`select public.mentor_set_block($1,null,'file','a.b','')`, [groupA], 'BAD_REQUEST', 'unknown kind rejected');
+await expectError(`select public.mentor_set_block($1,null,'app','com.a.b','')`, [groupB], 'NOT_ALLOWED', 'cannot block for another group');
+await expectError(`select public.mentor_set_block($1,$2,'app','com.a.b','')`, [groupA, s3.participant_id], 'NOT_ALLOWED', 'cannot block for a student of another group');
+await expectError(`insert into block_rules(group_id,kind,value) values ($1,'app','com.a.b')`, [groupA], 'permission denied', 'mentor cannot write rules directly');
+
+console.log('v3: schedules');
+const sched = (id, grp, pid, name, days, a, b, allowed, on = true) => db.query(`select public.mentor_save_schedule($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) as id`,
+  [id, grp, pid, name, days, a, b, JSON.stringify(allowed), on]).then(x => x.rows[0].id);
+const bed = await sched(null, groupA, null, 'Bedtime', [7, 1, 1, 2, 3, 4], 1380, 360, [{ pkg: 'com.spotify.music', name: 'Spotify' }, { pkg: 'bad id' }]);
+const study = await sched(null, groupA, s1.participant_id, 'Study', [1, 2, 3, 4, 5], 1080, 1200, []);
+await expectError(`select public.mentor_save_schedule(null,$1,null,'X','{8}',1,2,'[]')`, [groupA], 'BAD_DAYS', 'day 8 rejected');
+await expectError(`select public.mentor_save_schedule(null,$1,null,'X','{}',1,2,'[]')`, [groupA], 'BAD_DAYS', 'no days rejected');
+await expectError(`select public.mentor_save_schedule(null,$1,null,'X','{1}',60,60,'[]')`, [groupA], 'BAD_TIME', 'start = end rejected');
+await expectError(`select public.mentor_save_schedule(null,$1,null,'  ','{1}',60,90,'[]')`, [groupA], 'BAD_NAME', 'empty name rejected');
+await expectError(`select public.mentor_save_schedule(null,$1,null,'X','{1}',60,90,'[]')`, [groupB], 'NOT_ALLOWED', 'cannot add a schedule to another group');
+await expectError(`select public.mentor_save_schedule($2,$1,null,'X','{1}',60,90,'[]')`, [groupB, bed], 'NOT_ALLOWED', 'cannot move a schedule to another group');
+
+console.log('v3: daily limit');
+const daily = (grp, pid, m) => db.query(`select public.mentor_set_daily_limit($1,$2,$3)`, [grp, pid, m]);
+await daily(groupA, null, 300); await daily(groupA, null, 240); await daily(groupA, s1.participant_id, 180);
+await expectError(`select public.mentor_set_daily_limit($1,null,5)`, [groupA], 'BAD_DAILY', 'less than 15 minutes rejected');
+await expectError(`select public.mentor_set_daily_limit($1,null,60)`, [groupB], 'NOT_ALLOWED', 'cannot limit another group');
+
+await asRole('anon');
+ru = await rules(s1.token, DEV_A);
+ok(ru.blocked_apps.length === 1 && ru.blocked_apps[0].pkg === 'com.pubg.imobile' && ru.blocked_apps[0].name === 'BGMI', 'phone gets blocked apps');
+ok(JSON.stringify(ru.blocked_sites) === '["example.co.in","instagram.com"]', 'group and personal site blocks add up, cleaned to site names: ' + ru.blocked_sites);
+ok(ru.schedules.length === 2 && ru.schedules.find(x => x.name === 'Bedtime').days.join() === '1,2,3,4,7', 'phone gets both schedules, days sorted without repeats');
+ok(ru.schedules.find(x => x.name === 'Bedtime').allowed.length === 1, 'invalid allowed app dropped');
+ok(ru.daily_minutes === 180, 'personal daily limit (180) beats the group\'s (240)');
+ru = await rules(s2.token, H('d'));
+ok(ru.daily_minutes === 240 && ru.schedules.length === 1 && ru.blocked_sites.length === 1, 'the other student gets only the group rules');
+ru = await rules(s3.token, DEV_C);
+ok(ru.daily_minutes === null && ru.schedules.length === 0 && ru.blocked_apps.length === 0, 'another group is not affected');
+await asRole('authenticated', M1);
+await sched(bed, groupA, null, 'Lights out', [1, 2, 3, 4, 5, 6, 7], 1410, 330, [], false);
+await daily(groupA, s1.participant_id, null);
+await db.query(`select public.mentor_remove_block($1)`, [bp]);
+await asRole('anon');
+ru = await rules(s1.token, DEV_A);
+ok(ru.schedules.length === 1 && ru.schedules[0].id === study, 'a paused schedule is not sent to phones');
+ok(ru.daily_minutes === 240 && ru.blocked_sites.length === 1, 'removing personal rules falls back to the group\'s');
+
+console.log('v3: asking for more time');
+const ask = (tok, dev, kind, target, min, reason = '', day = today) => db.query(`select public.request_time($1,$2,$3,$4,'Instagram',$5,$6,$7::date) as r`,
+  [tok, dev, kind, target, min, reason, day]).then(x => x.rows[0].r);
+const q1 = await ask(s1.token, DEV_A, 'app', 'com.instagram.android', 15, 'x'.repeat(300));
+const q1b = await ask(s1.token, DEV_A, 'app', 'com.instagram.android', 30);
+ok(q1.id === q1b.id && q1.rules.requests.length === 1 && q1.rules.requests[0].status === 'pending', 'asking again while one is open does not create a second');
+const q2 = await ask(s2.token, H('d'), 'daily', 'ignored', 30, 'Online exam');
+await expectError(`select public.request_time($1,$2,'app','','X',15,'',$3::date)`, [s1.token, DEV_A, today], 'BAD_REQUEST', 'an app request needs an app');
+await expectError(`select public.request_time($1,$2,'app','com.a.b','X',1000,'',$3::date)`, [s1.token, DEV_A, today], 'BAD_MINUTES', '1000 minutes rejected');
+await expectError(`select public.request_time($1,$2,'app','com.a.b','X',15,'','2020-01-01')`, [s1.token, DEV_A], 'BAD_REQUEST', 'old day rejected');
+await expectError(`select public.request_time('nope',$1,'daily','','',15,'',$2::date)`, [DEV_A, today], 'INVALID_TOKEN', 'needs a valid phone token');
+await expectError(`select public.mentor_decide_request($1,true,60)`, [q1.id], 'permission denied', 'a student cannot approve their own request');
+await asRole('authenticated', M2);
+ok((await db.query(`select * from mentor_requests($1)`, [groupA])).rows.length === 0, 'other mentor sees no requests from this group');
+await expectError(`select public.mentor_decide_request($1,true,15)`, [q1.id], 'NOT_ALLOWED', 'other mentor cannot decide');
+await expectError(`select public.mentor_remove_schedule($1)`, [study], 'NOT_ALLOWED', 'other mentor cannot remove a schedule');
+await expectError(`select public.mentor_remove_block($1)`, [b1id], 'NOT_ALLOWED', 'other mentor cannot remove a block');
+ok((await db.query(`select (select count(*) from block_rules)::int + (select count(*) from schedules)::int + (select count(*) from daily_limits)::int as n`)).rows[0].n === 0, 'other mentor sees none of the rules');
+await asRole('authenticated', M1);
+let reqs = (await db.query(`select * from mentor_requests($1)`, [groupA])).rows;
+ok(reqs.length === 2 && reqs.every(x => x.status === 'pending') && reqs.find(x => x.id === q1.id).reason.length === 140, 'mentor sees both requests; long reason shortened');
+await db.query(`select public.mentor_decide_request($1,true,20)`, [q1.id]);
+await db.query(`select public.mentor_decide_request($1,false)`, [q2.id]);
+await expectError(`select public.mentor_decide_request($1,true,60)`, [q1.id], 'ALREADY_DECIDED', 'a request can only be decided once');
+await asRole('anon');
+ru = await rules(s1.token, DEV_A);
+ok(ru.requests[0].status === 'approved' && ru.requests[0].granted === 20 && ru.requests[0].day === today, 'phone sees 20 approved minutes for today');
+ru = await rules(s2.token, H('d'));
+ok(ru.requests[0].status === 'declined' && ru.requests[0].granted === null, 'the other phone sees that it was declined');
+for (let i = 0; i < 11; i++) await ask(s2.token, H('d'), 'app', 'com.app.n' + i, 15);
+await expectError(`select public.request_time($1,$2,'app','com.app.more','X',15,'',$3::date)`, [s2.token, H('d'), today], 'REQUEST_LIMIT', 'at most 12 requests a day');
+
+console.log('v3: which phones can enforce the new rules');
+await up2(s1.token, DEV_A, [], { usage_access: true, watcher: true, notifications: true, features: 3 });
+await up2(s2.token, H('d'), [], { usage_access: true, watcher: true, notifications: true });
+await asRole('authenticated', M1);
+ovA = Object.fromEntries((await db.query(`select * from mentor_overview($1, current_date, 30)`, [groupA])).rows.map(x => [x.roll_no, x]));
+ok(ovA.CS101.features === 3 && ovA.CS150.features === 0, 'overview shows who has the new controls active');
+await db.query(`delete from participants where id = $1`, [s1.participant_id]);
+await asOwner();
+ok((await db.query(`select (select count(*) from time_requests where participant_id=$1)::int + (select count(*) from schedules where participant_id=$1)::int as n`, [s1.participant_id])).rows[0].n === 0, 'reset removes the student\'s rules and requests');
+
 // ===================== Upgrade from v1 =====================
 console.log('Upgrade: v1 database -> v2 keeps data');
 const v1Path = new URL('./fixtures/schema_v1.sql', import.meta.url);
@@ -296,6 +408,7 @@ if (fs.existsSync(v1Path)) {
   ok(kept.length === 1 && kept[0].screen_time_sec === 4321 && Array.isArray(kept[0].sites), 'existing reports kept; new websites column added');
   const after = (await db2.query(`select public.upload_usage(p_token => $1, p_device_hash => $2, p_days => '[]'::jsonb, p_app_version => '1.0') as r`, [old.token, DEV_A])).rows[0].r;
   ok(after.saved === 0 && after.group_name === 'Old', 'already-installed v0.1 phones keep working after the upgrade (same token)');
+  ok(after.rules && after.rules.version === 3, 'the upgraded database answers with the new rules');
   const fns = (await db2.query(`select count(*)::int n from pg_proc where proname = 'upload_usage'`)).rows[0].n;
   ok(fns === 1, 'only one upload_usage function exists (old one replaced)');
 } else {

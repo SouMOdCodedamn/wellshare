@@ -67,9 +67,11 @@ object UsageCollector {
         )
     }
 
-    /** Seconds this app has been on screen today (the same number the dashboard shows). */
+    /** Today's totals so far (the same numbers the dashboard shows). */
+    fun today(context: Context): DayUsage? = collect(context, 1, withLabels = false).lastOrNull()
+
     fun todaySeconds(context: Context, pkg: String): Long =
-        collect(context, 1, withLabels = false).lastOrNull()?.apps?.firstOrNull { it.pkg == pkg }?.sec ?: 0L
+        today(context)?.apps?.firstOrNull { it.pkg == pkg }?.sec ?: 0L
 
     fun label(context: Context, pkg: String): String = try {
         val pm = context.packageManager
