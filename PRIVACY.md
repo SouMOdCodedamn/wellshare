@@ -30,7 +30,7 @@ Share this with participants before they install the app. Edit the contact line 
 **Your choices:**
 
 - Taking part should be voluntary. You see your own numbers, timers and websites in the app.
-- Tap "Stop sharing on this phone" in the app, or uninstall it, to stop sending. Your mentor will see that you stopped.
+- To stop sharing, ask your mentor or uninstall WellShare. After you uninstall it nothing more is sent, and your mentor will see that the reports stopped.
 - Ask your mentor to "Reset phone link" to delete everything stored about you, including SOS history.
 
 **How long it's kept:** until your mentor resets your link or the programme deletes its database. Website times are kept on your phone for 10 days.

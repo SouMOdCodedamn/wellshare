@@ -38,6 +38,13 @@ class MainActivity : Activity() {
         @Volatile var visible = false
         private const val REQ_SAFETY = 7
         private const val REQ_NOTIFY = 9
+
+        /**
+         * "Stop sharing on this phone" in Settings is hidden. If you show it again, also change
+         * HOW_TO_STOP and PRIVACY.md, so students are always told the way that really works.
+         */
+        private const val SHOW_STOP_SHARING = false
+        private const val HOW_TO_STOP = "To stop sharing, ask your mentor or uninstall WellShare."
     }
 
     private lateinit var ui: Ui
@@ -218,7 +225,7 @@ class MainActivity : Activity() {
         col.addView(section("What your mentor can do", mentorCan + alwaysWorks), ui.fullWidth())
         col.addView(section("Never collected", neverCollected), ui.fullWidth())
         val agree = CheckBox(this).apply {
-            text = "I agree. I can stop at any time, and my mentor will see that I stopped."
+            text = "I agree. $HOW_TO_STOP"
             setTextColor(ui.ink)
             typeface = ui.regular
             textSize = 15.5f
@@ -244,7 +251,7 @@ class MainActivity : Activity() {
         val col = setupPage(0, "What's new in WellShare",
             "WellShare has a new look, and your mentor has new tools. They only start working on this phone after you agree.")
         col.addView(section("Your mentor can now", mentorCan), ui.fullWidth())
-        col.addView(ui.small(alwaysWorks + " What WellShare collects hasn't changed. If you don't agree, your mentor will see that the new controls aren't active."))
+        col.addView(ui.small(alwaysWorks + " What WellShare collects hasn't changed. If you don't agree, your mentor will see that the new controls aren't active. $HOW_TO_STOP"))
         col.addView(ui.gap(20))
         col.addView(ui.button("I agree") {
             prefs.controlsAccepted = true
@@ -926,8 +933,10 @@ class MainActivity : Activity() {
 
         val privacy = block(col, "Privacy")
         privacy.addView(ui.item("What your mentor sees", "And what is never collected", left = ui.iconTile(R.drawable.ic_lock), onClick = { showPrivacy() }), ui.fullWidth())
-        privacy.addView(ui.divider())
-        privacy.addView(ui.item("Stop sharing on this phone", "Your mentor will see that you stopped", left = ui.iconTile(R.drawable.ic_leave, ui.error), onClick = { confirmStop() }), ui.fullWidth())
+        if (SHOW_STOP_SHARING) {
+            privacy.addView(ui.divider())
+            privacy.addView(ui.item("Stop sharing on this phone", "Your mentor will see that you stopped", left = ui.iconTile(R.drawable.ic_leave, ui.error), onClick = { confirmStop() }), ui.fullWidth())
+        }
         col.addView(ui.small(listOfNotNull(prefs.fullName, prefs.rollNo, prefs.groupName).joinToString(", ")))
     }
 
@@ -938,6 +947,8 @@ class MainActivity : Activity() {
         col.addView(section("What your mentor sees", mentorSees), ui.fullWidth())
         col.addView(section("What your mentor can do", mentorCan + alwaysWorks), ui.fullWidth())
         col.addView(section("Never collected", neverCollected), ui.fullWidth())
+        col.addView(ui.body(HOW_TO_STOP))
+        col.addView(ui.gap(18))
         col.addView(ui.button("Done", primary = false) { showTab() }, ui.fullWidth())
         setScreen(col)
     }
