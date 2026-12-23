@@ -69,9 +69,10 @@ def main():
     csp = "; ".join([
         "default-src 'none'",
         f"script-src 'self' 'sha256-{script_hash}'",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "font-src https://fonts.gstatic.com",
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
         "img-src 'self' data:",
+        "manifest-src 'self'",
         f"connect-src {url if live else chr(39) + 'none' + chr(39)}",
         "base-uri 'none'",
         "form-action 'none'",
@@ -86,6 +87,9 @@ def main():
     )
     with open(os.path.join(args.out, "index.html"), "w", encoding="utf-8") as f:
         f.write(head + src + "\n</html>\n")
+    for d in ("fonts", "icons"):
+        shutil.copytree(os.path.join(HERE, d), os.path.join(args.out, d), dirs_exist_ok=True)
+    shutil.copyfile(os.path.join(HERE, "manifest.webmanifest"), os.path.join(args.out, "manifest.webmanifest"))
     open(os.path.join(args.out, ".nojekyll"), "w").close()
     print(f"Built {'live' if live else 'demo'} dashboard. CSP script hash sha256-{script_hash}"
           + (f"; library {sri}" if sri else ""))

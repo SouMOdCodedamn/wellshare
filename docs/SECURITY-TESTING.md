@@ -22,7 +22,7 @@ Most tests run automatically on GitHub; the rest are short manual checks before 
 
 | When | What runs | Where to see it |
 |---|---|---|
-| Every push and pull request | Secret scan, 115 security rules, 86 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
+| Every push and pull request | Secret scan, 159 security rules, 138 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
 | Every app build (release or "Run workflow") | APK checks: debuggable, backups, HTTPS-only, permissions, signature, obfuscation, secrets inside the app | "Android app" run → step **Security checks on the APK** |
 | Every dashboard deploy | Strict Content-Security-Policy added; secret key refused; published site scanned for secrets | "Mentor dashboard" run |
 | Every Monday (and on demand) | **Live check** of your real Supabase project and dashboard from the outside | Actions → **Live security check** → run summary |
@@ -33,8 +33,8 @@ To run the automatic checks on your own computer:
 
 ```bash
 python3 security/scan_secrets.py          # secrets in the code
-python3 security/check_policy.py          # 115 security rules
-cd supabase/test && npm install && npm test   # 86 database tests (in-memory Postgres)
+python3 security/check_policy.py          # 159 security rules
+cd supabase/test && npm install && npm test   # 138 database tests (in-memory Postgres)
 SUPABASE_URL=... SUPABASE_KEY=... DASHBOARD_URL=... python3 security/live_check.py   # live check
 ```
 
@@ -66,7 +66,7 @@ Android gives every app a private sandbox. These tests make sure WellShare doesn
 
 | ID | Test | How |
 |---|---|---|
-| DB-T | All database rules are tested in a throwaway, in-memory Postgres (PGlite) that copies Supabase's roles. Nothing touches real data. 86 checks, including the upgrade from v1 | Auto: "Tests" workflow |
+| DB-T | All database rules are tested in a throwaway, in-memory Postgres (PGlite) that copies Supabase's roles. Nothing touches real data. 138 checks, including the upgrade from v1 | Auto: "Tests" workflow |
 | STG | Manual tests (installing, timers, SOS) use a **separate test group** (e.g. join code `TEST01`) or, ideally, a **second free Supabase project** used only for testing. Never test with real students' data. | Manual |
 
 ### 1c. Dynamic test: watch what the app sends

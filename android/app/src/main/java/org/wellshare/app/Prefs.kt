@@ -5,9 +5,6 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A daily app timer set by the mentor. */
-data class AppLimit(val pkg: String, val name: String, val minutes: Int)
-
 /** Small key-value store kept only on this phone (never backed up). */
 class Prefs(context: Context) {
     private val sp: SharedPreferences =
@@ -74,6 +71,29 @@ class Prefs(context: Context) {
         get() = sp.getString("sos_phone", null)
         set(v) = sp.edit().putString("sos_phone", v).apply()
 
+    /** Quiet hours, blocks, limits and requests as the server sent them (see RulesStore). */
+    var rulesJson: String?
+        get() = sp.getString("rules", null)
+        set(v) = sp.edit().putString("rules", v).apply()
+
+    var allowanceJson: String?
+        get() = sp.getString("allowance", null)
+        set(v) = sp.edit().putString("allowance", v).apply()
+
+    var lastRulesAt: Long
+        get() = sp.getLong("last_rules_at", 0L)
+        set(v) = sp.edit().putLong("last_rules_at", v).apply()
+
+    /** The student agreed to quiet hours, blocking and daily limits (new in version 1.0). */
+    var controlsAccepted: Boolean
+        get() = sp.getBoolean("controls_accepted", false)
+        set(v) = sp.edit().putBoolean("controls_accepted", v).apply()
+
+    /** light, dark or device. */
+    var appearance: String
+        get() = sp.getString("appearance", "device") ?: "device"
+        set(v) = sp.edit().putString("appearance", v).apply()
+
     /** The student has seen the "SOS and notifications" setup step. */
     var safetyAsked: Boolean
         get() = sp.getBoolean("safety_asked", false)
@@ -114,6 +134,7 @@ class Prefs(context: Context) {
             .remove("token").remove("full_name").remove("roll_no")
             .remove("group_name").remove("last_sync_at").remove("last_error")
             .remove("limits").remove("sos_phone").remove("pending_sos_at")
+            .remove("rules").remove("allowance").remove("last_rules_at")
             .apply()
     }
 }

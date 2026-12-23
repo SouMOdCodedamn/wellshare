@@ -28,7 +28,7 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
-    <!-- Lets us show app names, find the dialer/SMS/home apps (never blocked) -->
+    <!-- Lets us show app names, find the dialer/SMS/home/clock apps (never blocked) -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -47,6 +47,10 @@
         </intent>
         <intent>
             <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <!-- The alarm clock always works, also during quiet hours -->
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>
     </queries>
 
@@ -74,13 +78,14 @@
             </intent-filter>
         </activity>
 
-        <!-- "Time's up" screen shown over an app whose timer ran out -->
+        <!-- Shown over an app or website that is blocked, out of time or outside quiet hours -->
         <activity
             android:name=".BlockActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
-            android:taskAffinity="org.wellshare.app.block" />
+            android:taskAffinity="org.wellshare.app.block"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".SyncJobService"
@@ -96,7 +101,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- App timers + website names. Only the system can bind to it. -->
+        <!-- Limits, blocks, quiet hours and website names. Only the system can bind to it. -->
         <service
             android:name=".Watcher"
             android:exported="true"

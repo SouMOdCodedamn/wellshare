@@ -6,6 +6,9 @@ An open-source Android app plus a mentor dashboard, built for hostels where ever
 - Each student's phone sends its daily screen time, unlocks, after-midnight use, top apps and top websites, **every hour**.
 - The mentor sees one dashboard for the whole group, and a detailed report for every participant, day by day.
 - **App timers:** mentors set daily limits on apps (for one student or the whole group). When a limit runs out, the app closes until midnight.
+- **Quiet hours:** bedtime, study time or class hours, by day of the week. Only the apps the mentor allows open.
+- **Blocks and a daily limit:** block apps or websites, or set one screen-time limit for the whole phone. Phone calls, SMS, the alarm clock, Settings and SOS always work.
+- **Ask for more time:** the student asks from the block screen, the mentor approves or declines on the dashboard, and the phone follows within a minute or two.
 - **SOS button:** calls the mentor and sends an alert with the student's location, shown at the top of the dashboard.
 - **Updates itself:** new versions install automatically from your GitHub releases. Students install the app once and never download it again.
 - **Alerts:** the dashboard flags students who stop reporting (app uninstalled, phone off), turn off permissions or stop sharing.
@@ -41,8 +44,10 @@ An open-source Android app plus a mentor dashboard, built for hostels where ever
 | One participant → one phone | `(group, roll_no)` is unique |
 | Reinstall on the same phone | Re-links the same student; history is kept |
 | Upload token copied to another phone | Rejected (`DEVICE_MISMATCH`) |
-| Phones can't read anyone's data | Phones may only call their own functions (register, upload, SOS) |
-| Mentors change only their own group | Timers, SOS number and SOS "handled" go through functions that check the group |
+| Phones can't read anyone's data | Phones may only call their own functions (register, upload, rules, requests, SOS) |
+| Mentors change only their own group | Timers, quiet hours, blocks, limits, answers to requests, the SOS number and SOS "handled" go through functions that check the group |
+| Students can't approve their own requests | Phones may only ask; deciding is a mentor function |
+| New rules need the student's agreement | Students who joined before version 1.0 see what's new and agree first; the dashboard shows who hasn't yet |
 | Mentor sees only their group | Row Level Security policies |
 | Random people signing up | They see nothing (they aren't in the `mentors` table) |
 
@@ -137,7 +142,7 @@ On each student's phone:
 2. Open WellShare and read what's shared → tick the box → **Continue**.
 3. **Open usage access settings** → tap **WellShare** → turn on **Permit usage access**.
    - **Switch greyed out / "Restricted setting"?** (Android 13+ does this for downloaded apps.) Go to **Settings → Apps → WellShare → ⋮ → Allow restricted settings**, then try again. The app shows these steps too.
-4. **Open Accessibility settings** → **Installed apps** (or **Downloaded apps**) → **WellShare** → turn on **Use WellShare** → **Allow**. This powers app timers and website names. Same "restricted setting" fix as above if it's greyed out.
+4. **Open Accessibility settings** → **Installed apps** (or **Downloaded apps**) → **WellShare** → turn on **Use WellShare** → **Allow**. This powers app timers, quiet hours, blocks and website names. Same "restricted setting" fix as above if it's greyed out.
 5. Enter the **group code**, **full name** and **roll number** → **Register this phone**.
 6. **Set up SOS** → **Allow** (calls, location only when SOS is pressed, notifications).
 7. **Let WellShare run in the background** → **Allow**. Without this, Android delays apps that are rarely opened, sometimes for days.
@@ -150,13 +155,19 @@ That's it. The phone sends the last 7 days right away and then about every hour 
 
 ## Using the dashboard (mentors)
 
+It works on phones and computers. On a phone, open the menu in Chrome and choose **Add to Home screen** to use it like an app. Keyboard shortcuts on a computer: **/** search, **S** students, **G** choose a group, **Esc** close.
+
+- **Requests:** students asking for more time. Pick the minutes, then approve or decline. Extra time only counts for that day.
+- **App timers:** search an app, choose the minutes and who it applies to. Limits can be changed in place.
+- **Quiet hours and blocks:** quiet hours, the daily screen-time limit, blocked apps and blocked websites, for the group or one student. Quiet hours and blocks from both add up; a student's own timer or daily limit replaces the group's.
+
 - **SOS:** a red bar at the top of every screen shows new SOS alerts with a Google Maps link to the student's location. Click **Mark as handled** once you've responded; the student's phone then shows "Your mentor has seen your alert". The dashboard checks for new alerts every minute while it's open, and the browser tab title shows **(1) SOS**.
 - **Needs attention:** students with no report for 12+ hours (app uninstalled, phone off or offline), who stopped sharing, or who turned off usage access or Accessibility.
-- **Register view:** one row per student, one column per day (7, 14 or 30 days). Each cell shows that day's screen time as hours:minutes (5:24 = 5 h 24 min); darker means more. "–" means no report that day.
+- **Students:** one row per student, one column per day (7, 14 or 30 days); on phones, one block per student with the last 7 days. Each cell shows that day's screen time as hours:minutes (5:24 = 5 h 24 min); darker means more. "–" means no report that day.
 - **Last report** chip: ✓ green = within 2 h, ⚠ yellow = up to 12 h, ✕ red = longer or never.
 - **Late-night users:** students averaging 30+ minutes between 00:00 and 05:00.
-- **Group settings** (below the register): the **SOS phone number** the SOS button calls, and **app timers for the whole group**.
-- Tap a student for: their 30-day chart, **each day's top 5 apps and top 5 websites** (tap a day or a bar), **app timers** just for them, their SOS history, a day-by-day table, and **Reset phone link**.
+- **Group settings:** the **SOS phone number** the SOS button calls, the join code, light or dark theme, and CSV export.
+- Tap a student for: their 30-day chart next to the group average, this week, **each day's top 5 apps and top 5 websites**, their own rules, SOS history, a day-by-day table, and **Reset phone link**.
 - **Download CSV** exports the daily numbers for everyone.
 
 Use the numbers to start a conversation. One heavy day is normal; patterns over weeks matter more.
@@ -195,7 +206,7 @@ Change the code, push, then publish a new **full** release with a higher tag (`v
 3. **Android 12 and newer:** installs without a tap. **Android 8–11** (or when a phone asks anyway): the student gets a notification and taps **Install** once.
 4. Registration and history are kept. The dashboard shows each phone's version.
 
-Students can also tap **Check for updates** in the app.
+WellShare also checks when a student opens it. **Settings → Updates** in the app shows the download progress, what's new (the text you write on the release) and **Check for updates**.
 
 - **Test first:** tick **Set as a pre-release**. Phones ignore pre-releases, so you can install that APK on a test phone by hand. When it works, edit the release and untick **Set as a pre-release** to send it to everyone.
 - **First time only:** phones on v0.2.0 or older don't have the updater yet, and were signed with a temporary key. Students install the first version with updates by hand, once (uninstall the old app first, then register again with the same roll number: their history is kept).
@@ -229,7 +240,8 @@ Students can also tap **Check for updates** in the app.
 - Numbers can differ a little from Digital Wellbeing, because each counts screen-on time slightly differently.
 - Android keeps roughly 1–2 weeks of usage history, so a phone that is offline for longer loses the oldest days.
 - A student can always uninstall the app or turn permissions off. Android doesn't tell an app it's being uninstalled, so the dashboard detects it as **no report for 12+ hours** (the same signal as a phone that is off or offline).
-- App timers can be avoided by turning off Accessibility; the dashboard shows that immediately at the next sync. Calls, messages, Settings and the home screen are never blocked.
+- Timers, quiet hours and blocks can be avoided by turning off Accessibility; the dashboard shows that at the next sync. Phone calls, SMS, the alarm clock, Settings and the home screen are never blocked. Calls inside apps like WhatsApp are blocked together with the app, so allow the app in quiet hours if students need it.
+- Blocked websites work in the browsers listed below. The site's own app has to be blocked separately.
 - Website names are read from the address bar of Chrome, Brave, Edge, Samsung Internet, Vivaldi and Kiwi; Firefox, Opera and DuckDuckGo are best-effort. Only the site name is kept (e.g. `youtube.com`), never full addresses or searches. Incognito tabs are included.
 - Android may delay hourly syncs while the phone is idle overnight, so short gaps at night are normal.
 - Phones on Android 8 don't report unlock counts (shown as "–").
@@ -243,7 +255,7 @@ Tell participants exactly what is collected before they join. [`PRIVACY.md`](PRI
 
 WellShare's protection lives in the database rules, so it holds even though the code is public. The public key inside the app can't read or change anything on its own. Real secrets (the Supabase secret key, the database password, the signing key) are never in the code, and scanners fail the build if one appears. Traffic is HTTPS-only, data on the phone is encrypted with the Android Keystore, and release builds are obfuscated.
 
-- **What's tested, and when:** [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): secret scanning, 115 security rules, 86 database tests, APK checks, CodeQL, and a weekly **Live security check** of your real setup (Actions tab).
+- **What's tested, and when:** [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): secret scanning, 159 security rules, 138 database tests, APK checks, CodeQL, and a weekly **Live security check** of your real setup (Actions tab).
 - **Reporting a problem:** [SECURITY.md](SECURITY.md)
 - **One-time settings for the repo owner:** Settings → Code security → turn on **Secret scanning**, **Push protection**, **Dependabot alerts** and **Private vulnerability reporting**.
 
@@ -254,7 +266,12 @@ android/               Android app (Kotlin, no third-party libraries)
   app/src/main/java/org/wellshare/app/
     MainActivity.kt    Consent → usage access → Accessibility → register → SOS setup → home screen + SOS
     Watcher.kt         Accessibility service: website names + app timers (+ list of apps never blocked)
-    BlockActivity.kt   "Time's up" screen
+    BlockActivity.kt   "Bedtime until 6:00" and other block screens, with "Ask for more time"
+    AskPanel.kt        The request form
+    RulesMath.kt       What may open and when: quiet hours, blocks, limits, extra time (pure Kotlin, unit-tested)
+    RulesStore.kt      Keeps the mentor's rules on the phone, so they also work offline
+    Ui.kt              Design tokens and view helpers
+    Updater.kt         In-app updates
     UsageCollector.kt  Reads Android's usage event log
     UsageMath.kt       Turns events into daily totals (pure Kotlin, unit-tested)
     SiteMath.kt        Address bar text → site name (pure Kotlin, unit-tested)
@@ -266,7 +283,7 @@ android/               Android app (Kotlin, no third-party libraries)
     Sync.kt            Background upload every hour (JobScheduler)
     Secure.kt          AES-256-GCM encryption with a key kept in the Android Keystore
   app/src/test/...     Screen-time and website-name tests
-dashboard/index.html   Mentor dashboard (single file, works on GitHub Pages)
+dashboard/index.html   Mentor dashboard (single page, works on GitHub Pages; Inter font and Lucide icons included)
 dashboard/build.py     Fills in settings and adds the Content-Security-Policy when deploying
 supabase/schema.sql    Tables, security rules and functions
 supabase/test/         Database rule tests incl. upgrade from v1 (in-memory Postgres, no account needed)
@@ -286,6 +303,8 @@ kotlinc app/src/main/java/org/wellshare/app/UsageMath.kt app/src/test/java/org/w
 java -cp t.jar org.wellshare.app.UsageMathTestKt
 kotlinc app/src/main/java/org/wellshare/app/SiteMath.kt app/src/test/java/org/wellshare/app/SiteMathTest.kt -include-runtime -d s.jar
 java -cp s.jar org.wellshare.app.SiteMathTestKt
+kotlinc app/src/main/java/org/wellshare/app/RulesMath.kt app/src/test/java/org/wellshare/app/RulesMathTest.kt -include-runtime -d r.jar
+java -cp r.jar org.wellshare.app.RulesMathTestKt
 ```
 
 Both also run automatically on every push (the **Tests** workflow).

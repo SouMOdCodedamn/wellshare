@@ -28,6 +28,7 @@ object Sync {
             .put("usage_access", usageOn)
             .put("watcher", Watcher.isEnabled(context))
             .put("notifications", Notify.allowed(context))
+            .put("features", if (prefs.controlsAccepted) RulesStore.FEATURES else 0)
         val ok = try {
             sendPendingSos(context, prefs, token, device)
             // Even with usage access off we still check in, so the mentor sees what is switched off.
@@ -36,6 +37,7 @@ object Sync {
             val sites = days.associate { it.day.toString() to store.top(it.day, 10) }
             val r = Api.upload(token, device, days, sites, status, BuildConfig.VERSION_NAME)
             prefs.limits = r.limits
+            RulesStore.save(context, r.rules)
             prefs.sosPhone = r.sosPhone
             r.groupName?.let { prefs.groupName = it }
             prefs.lastSyncAt = System.currentTimeMillis()
@@ -60,6 +62,19 @@ object Sync {
         // About twice a day: look for a newer WellShare and install it (see Updater).
         if (prefs.isRegistered) try { Updater.maybeCheck(context) } catch (_: Exception) {}
         return ok
+    }
+
+    /** Fetches only the mentor's rules and answers. Quick, so it can run often. Background thread. */
+    fun refreshRules(context: Context): Boolean {
+        val prefs = Prefs(context)
+        val token = prefs.token ?: return false
+        val device = prefs.deviceHash ?: return false
+        return try {
+            RulesStore.save(context, Api.rules(token, device))
+            true
+        } catch (_: Exception) {
+            false // the hourly sync reports problems
+        }
     }
 
     /** An SOS pressed while offline is still delivered, if it is less than 30 minutes old. */

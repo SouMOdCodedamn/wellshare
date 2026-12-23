@@ -1,15 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Light and dark; follows the phone unless the student chooses one in Settings. -->
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">#2F6B57</item>
-        <item name="android:colorAccent">#2F6B57</item>
-        <item name="android:colorBackground">#F6F5F1</item>
+        <item name="android:colorPrimary">@color/accent</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorBackground">@color/bg</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:statusBarColor">@color/bg</item>
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:fontFamily">@font/inter_regular</item>
     </style>
-    <color name="bg">#F6F5F1</color>
-    <color name="launcher_bg">#2F6B57</color>
+    <style name="AppThemeDark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/accent_dark</item>
+        <item name="android:colorAccent">@color/accent_dark</item>
+        <item name="android:colorBackground">@color/bg_dark</item>
+        <item name="android:windowBackground">@color/bg_dark</item>
+        <item name="android:statusBarColor">@color/bg_dark</item>
+        <item name="android:navigationBarColor">@color/bg_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:fontFamily">@font/inter_regular</item>
+    </style>
+    <color name="bg">#F6F8FB</color>
+    <color name="bg_dark">#0B1220</color>
+    <color name="accent">#168A69</color>
+    <color name="accent_dark">#38B98B</color>
+    <color name="launcher_bg">#0B1220</color>
 </resources>
