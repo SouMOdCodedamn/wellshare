@@ -178,10 +178,24 @@ Use the numbers to start a conversation. One heavy day is normal; patterns over 
 
 Android only installs an update over an old version if both were signed with the same key, so phones can only update themselves once you have one. Make it once, before students install:
 
-1. On any computer with Java (or free in the browser: on your repo click **Code → Codespaces → Create codespace**), run:
+**The easy way (works in a phone browser):**
+
+1. [Open a codespace for this repo](https://codespaces.new/SouMOdCodedamn/wellshare) and tap **Create codespace**.
+2. In the terminal, run:
 
    ```bash
-   keytool -genkeypair -v -keystore wellshare.jks -alias wellshare -keyalg RSA -keysize 2048 -validity 10000
+   bash setup-key.sh
+   ```
+
+   It shows a code to enter at [github.com/login/device](https://github.com/login/device), then makes the key and saves the four secrets below. It never replaces a key you already have.
+3. Download `signing-key/wellshare-key-backup.zip` and keep it somewhere safe and private. Then delete the codespace.
+
+**By hand:**
+
+1. On any computer with Java, run:
+
+   ```bash
+   keytool -genkeypair -v -keystore wellshare.jks -alias wellshare -keyalg RSA -keysize 4096 -validity 10000
    base64 -w0 wellshare.jks > wellshare.jks.txt
    ```
 

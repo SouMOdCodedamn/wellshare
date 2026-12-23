@@ -11,6 +11,7 @@ android/*.jar
 *.jks
 *.keystore
 *.jks.txt
+signing-key/
 
 # Node
 node_modules/
