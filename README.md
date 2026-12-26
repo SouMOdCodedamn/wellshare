@@ -1,7 +1,15 @@
 # WellShare
 
+[![Tests](https://github.com/SouMOdCodedamn/wellshare/actions/workflows/tests.yml/badge.svg)](https://github.com/SouMOdCodedamn/wellshare/actions/workflows/tests.yml) [![Security](https://github.com/SouMOdCodedamn/wellshare/actions/workflows/security.yml/badge.svg)](https://github.com/SouMOdCodedamn/wellshare/actions/workflows/security.yml)
+
 **Share your phone's Digital Wellbeing report with your mentor.**
 An open-source Android app plus a mentor dashboard, built for hostels where everyone is on the same Wi-Fi.
+
+**[Open the live demo](https://soumodcodedamn.github.io/wellshare/#demo)** (made-up students, no sign-in) · [Set it up](#setup) · [Privacy](PRIVACY.md) · [Security](SECURITY.md)
+
+![A tour of the mentor dashboard: overview, students, one student's report, requests, app timers and quiet hours](docs/demo.gif)
+
+**Built with** Kotlin (Android app), HTML, CSS and JavaScript (dashboard), Supabase with Row Level Security (database) and GitHub Actions (tests, security checks, APK builds).
 
 - Each student's phone sends its daily screen time, unlocks, after-midnight use, top apps and top websites, **every hour**.
 - The mentor sees one dashboard for the whole group, and a detailed report for every participant, day by day.
