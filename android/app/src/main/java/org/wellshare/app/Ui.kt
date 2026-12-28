@@ -21,10 +21,13 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
 
 /**
  * The app's look: WellShare's design tokens, one typeface (Inter), quiet cards with fine borders.
@@ -99,7 +102,7 @@ class Ui(private val ctx: Context) {
         setColor(color); cornerRadius = dp(radius).toFloat()
         if (stroke != null) setStroke(dp(1).coerceAtLeast(1), stroke)
     }
-    private fun ripple(content: Drawable?, radius: Int): Drawable =
+    fun ripple(content: Drawable?, radius: Int): Drawable =
         RippleDrawable(ColorStateList.valueOf((accent and 0x00FFFFFF) or 0x24000000), content, round(Color.WHITE, radius))
 
     /** The standard card. */
@@ -320,40 +323,51 @@ class DayLine(ctx: Context, private val ui: Ui, schedules: List<Schedule>, priva
     }
 }
 
-/** Seven bars for the last week; today is highlighted. */
-class WeekChart(ctx: Context, private val ui: Ui, private val values: List<Long>, private val labels: List<String>) : View(ctx) {
-    private val bar = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, ctx.resources.displayMetrics)
-    }
-
+/**
+ * One bar per day, today last. The chosen day is highlighted, and tapping a day calls onPick with its index.
+ * Every day is its own view, so the whole column can be tapped and screen readers can reach each day.
+ */
+class WeekChart(ctx: Context, ui: Ui, days: List<DayUsage>, chosen: Int, onPick: (Int) -> Unit) : LinearLayout(ctx) {
     init {
-        contentDescription = "Screen time: " + labels.zip(values).joinToString { (l, v) -> "$l ${Format.duration(v)}" }
+        val max = (days.maxOfOrNull { it.screenSec } ?: 0L).coerceAtLeast(60L)
+        clipChildren = false // with large text a value may be a little wider than its column
+        days.forEachIndexed { i, d ->
+            addView(DayBar(ctx, ui, d, d.screenSec.toFloat() / max, i == chosen).apply { setOnClickListener { onPick(i) } },
+                LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), ui.dp(170))
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec((170 * resources.displayMetrics.density).toInt(), MeasureSpec.EXACTLY))
+}
+
+/** One day in the week chart: its screen time, the bar and the weekday. `share` is 0..1 of the longest day. */
+private class DayBar(ctx: Context, private val ui: Ui, day: DayUsage, private val share: Float, private val on: Boolean) : View(ctx) {
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (on) ui.blue else ui.barSoft }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, ctx.resources.displayMetrics)
+        typeface = if (on) ui.medium else ui.regular
+        color = if (on) ui.ink else ui.muted
+    }
+    private val value = Format.short(day.screenSec)
+    private val name = day.day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+
+    init {
+        background = ui.ripple(null, 8)
+        isSelected = on
+        contentDescription = "${Format.date(day.day)}, ${Format.duration(day.screenSec)}"
+    }
 
     override fun onDraw(c: Canvas) {
-        if (values.isEmpty()) return
-        val max = (values.maxOrNull() ?: 0L).coerceAtLeast(60L).toFloat()
-        val top = ui.dp(20).toFloat()
         val base = height - ui.dp(24).toFloat()
-        val slot = width / values.size.toFloat()
-        val bw = (slot * 0.62f).coerceAtMost(ui.dp(34).toFloat())
+        val h = (base - ui.dp(20)) * share
+        val cx = width / 2f
+        val half = (width * 0.31f).coerceAtMost(ui.dp(17).toFloat())
         val r = ui.dp(5).toFloat()
-        values.forEachIndexed { i, v ->
-            val cx = slot * i + slot / 2
-            val isToday = i == values.lastIndex
-            val h = (base - top) * (v / max)
-            bar.color = if (isToday) ui.blue else ui.barSoft
-            if (v > 0) c.drawRoundRect(RectF(cx - bw / 2, base - h, cx + bw / 2, base), r, r, bar)
-            txt.typeface = if (isToday) ui.medium else ui.regular
-            txt.color = if (isToday) ui.ink else ui.muted
-            c.drawText(Format.short(v), cx, base - h - ui.dp(6), txt)
-            c.drawText(labels[i], cx, base + ui.dp(18), txt)
-        }
+        if (share > 0f) c.drawRoundRect(RectF(cx - half, base - h, cx + half, base), r, r, bar)
+        c.drawText(value, cx, base - h - ui.dp(6), txt)
+        c.drawText(name, cx, base + ui.dp(18), txt)
     }
 }
 
@@ -370,8 +384,12 @@ object Format {
 
     fun short(sec: Long): String {
         val h = sec / 3600.0
-        return if (h >= 1) String.format(java.util.Locale.US, "%.1fh", h) else "${sec / 60}m"
+        return if (h >= 1) String.format(Locale.US, "%.1fh", h) else "${sec / 60}m"
     }
+
+    /** "Thursday, 24 December", or "Thu, 24 Dec" when short. */
+    fun date(d: LocalDate, short: Boolean = false): String =
+        d.format(DateTimeFormatter.ofPattern(if (short) "EEE, d MMM" else "EEEE, d MMMM", Locale.getDefault()))
 
     /** Minutes after midnight as the phone writes time: "11:00 pm" or "23:00". */
     fun clock(min: Int): String =

@@ -24,9 +24,7 @@ import android.widget.Toast
 import java.text.DateFormat
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.format.TextStyle
 import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -59,6 +57,8 @@ class MainActivity : Activity() {
     @Volatile private var sosActive = false
 
     private var tab = 0
+    /** The day opened from the week chart; null means today. */
+    private var pickedDay: LocalDate? = null
     private var agreedLater = false
     /** Last seven days, loaded in the background. */
     @Volatile private var days: List<DayUsage> = emptyList()
@@ -71,6 +71,7 @@ class MainActivity : Activity() {
         setTheme(Ui.theme(this))
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getInt("tab") ?: 0
+        pickedDay = savedInstanceState?.getString("day")?.let { LocalDate.parse(it) }
         ui = Ui(this)
         prefs = Prefs(this)
         if (intent?.action == ACTION_SOS) sosRequested = true
@@ -80,6 +81,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab)
+        pickedDay?.let { outState.putString("day", it.toString()) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -616,7 +618,7 @@ class MainActivity : Activity() {
                 isSelected = on
                 contentDescription = name
                 isClickable = true
-                setOnClickListener { showTab(i) }
+                setOnClickListener { pickedDay = null; showTab(i) }
             }, ui.weight())
         }
     }
@@ -719,11 +721,7 @@ class MainActivity : Activity() {
         hero.addView(ui.gap(16))
         hero.addView(ui.divider())
         hero.addView(ui.gap(12))
-        hero.addView(ui.row().apply {
-            listOf((today?.unlocks?.toString() ?: "–") to "Unlocks", Format.duration(today?.nightSec ?: 0) to "After midnight", (if (usual > 0) Format.duration(usual) else "–") to "Average day").forEach { (v, k) ->
-                addView(ui.column().apply { addView(ui.label(v, 17f, ui.ink, ui.semibold)); addView(ui.small(k)) }, ui.weight())
-            }
-        }, ui.fullWidth())
+        hero.addView(figures((today?.unlocks?.toString() ?: "–") to "Unlocks", Format.duration(today?.nightSec ?: 0) to "After midnight", (if (usual > 0) Format.duration(usual) else "–") to "Average day"), ui.fullWidth())
         col.addView(hero, ui.fullWidth())
         col.addView(ui.gap(12))
 
@@ -758,7 +756,7 @@ class MainActivity : Activity() {
             if (timers.size > 3) b.addView(ui.link("All ${timers.size} timers") { showTab(2) }.apply { setPadding(0, ui.dp(14), 0, 0) })
         }
 
-        if (days.isNotEmpty()) block(col, "This week").addView(weekChart(), ui.fullWidth())
+        if (days.isNotEmpty()) block(col, "This week", "Tap a day to see its apps and websites.").addView(weekChart(days.lastIndex), ui.fullWidth())
         bars(block(col, "Top apps today"), today?.apps?.take(3).orEmpty().map { Triple(it.pkg, it.name, it.sec) }, "No app use recorded yet today.")
         val sites = SitesStore(this).top(LocalDate.now(), 3)
         if (sites.isNotEmpty()) bars(block(col, "Top websites today"), sites.map { Triple(null, it.first, it.second) }, "")
@@ -769,7 +767,18 @@ class MainActivity : Activity() {
         }, ui.fullWidth())
     }
 
-    private fun weekChart() = WeekChart(this, ui, days.map { it.screenSec }, days.map { it.day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()) })
+    /** Tapping a day opens it on the Activity tab. */
+    private fun weekChart(chosen: Int): WeekChart {
+        val shown = days
+        return WeekChart(this, ui, shown, chosen) { i -> pickedDay = shown[i].day; showTab(1) }
+    }
+
+    /** A row of numbers with their names below. */
+    private fun figures(vararg list: Pair<String, String>): LinearLayout = ui.row().apply {
+        list.forEach { (value, name) ->
+            addView(ui.column().apply { addView(ui.label(value, 17f, ui.ink, ui.semibold)); addView(ui.small(name)) }, ui.weight())
+        }
+    }
 
     private fun appUsed(pkg: String): Long = days.lastOrNull()?.apps?.firstOrNull { it.pkg == pkg }?.sec ?: 0L
 
@@ -810,18 +819,30 @@ class MainActivity : Activity() {
     }
 
     private fun activityTab(col: LinearLayout) {
-        if (days.isNotEmpty()) {
+        // The day tapped in the chart, otherwise today
+        val chosen = days.indexOfFirst { it.day == pickedDay }.let { if (it >= 0) it else days.lastIndex }
+        val day = days.getOrNull(chosen)
+        val isToday = chosen == days.lastIndex
+        val which = if (day == null || isToday) "today" else "on ${Format.date(day.day, short = true)}"
+        if (day != null) {
             val b = ui.hero()
             b.addView(ui.heading("Last 7 days"))
-            b.addView(ui.small("${Format.duration(days.sumOf { it.screenSec } / days.size)} a day on average"))
+            b.addView(ui.small("${Format.duration(days.sumOf { it.screenSec } / days.size)} a day on average. Tap a day to see it."))
             b.addView(ui.gap(10))
-            b.addView(weekChart(), ui.fullWidth())
+            b.addView(weekChart(chosen), ui.fullWidth())
+            b.addView(ui.gap(14))
+            b.addView(ui.divider())
+            b.addView(ui.gap(12))
+            b.addView(ui.heading(if (isToday) "Today" else Format.date(day.day)))
+            b.addView(ui.gap(8))
+            b.addView(figures(Format.duration(day.screenSec) to "Screen time", (day.unlocks?.toString() ?: "–") to "Unlocks", Format.duration(day.nightSec) to "After midnight"), ui.fullWidth())
             col.addView(b, ui.fullWidth())
             col.addView(ui.gap(12))
         }
-        bars(block(col, "Apps today"), days.lastOrNull()?.apps?.take(8).orEmpty().map { Triple(it.pkg, it.name, it.sec) }, "No app use recorded yet today.")
-        bars(block(col, "Websites today", "Chrome and similar browsers, site names only"), SitesStore(this).top(LocalDate.now(), 8).map { Triple(null, it.first, it.second) },
-            if (Watcher.isEnabled(this)) "No websites recorded yet today." else "Website tracking is off.")
+        bars(block(col, "Apps $which"), day?.apps?.take(8).orEmpty().map { Triple(it.pkg, it.name, it.sec) },
+            if (isToday) "No app use recorded yet today." else "No app use recorded on this day.")
+        bars(block(col, "Websites $which", "Chrome and similar browsers, site names only"), SitesStore(this).top(day?.day ?: LocalDate.now(), 8).map { Triple(null, it.first, it.second) },
+            if (!isToday) "No websites recorded on this day." else if (Watcher.isEnabled(this)) "No websites recorded yet today." else "Website tracking is off.")
         col.addView(ui.small("Your mentor sees the same numbers. They can differ a little from Digital Wellbeing, because each counts screen-on time slightly differently."))
     }
 
