@@ -36,6 +36,7 @@ class MainActivity : Activity() {
         @Volatile var visible = false
         private const val REQ_SAFETY = 7
         private const val REQ_NOTIFY = 9
+        private const val REQ_LOCK = 11
 
         /**
          * "Stop sharing on this phone" in Settings is hidden. If you show it again, also change
@@ -117,6 +118,8 @@ class MainActivity : Activity() {
         if (!prefs.controlsAccepted && !agreedLater) { showNewControls(); return }
         if (!prefs.backgroundAsked && !runsInBackground()) { showBackground(); return }
         if (!prefs.updatesAsked && Updater.enabled && !Updater.canInstall(this)) { showUpdates(); return }
+        // An SOS never waits for this optional step.
+        if (!prefs.lockAsked && !sosRequested && !UninstallLock.isOn(this)) { showLockSetup(); return }
         showTab()
         loadInBackground()
         if (sosRequested) {
@@ -462,6 +465,76 @@ class MainActivity : Activity() {
             render()
         }, ui.fullWidth())
         setScreen(col)
+    }
+
+    // ---------- Uninstall password ----------
+
+    /** Optional: the student picks a password, then confirms on Android's own page. */
+    private fun showLockSetup() {
+        val col = setupPage(0, "Protect WellShare with a password",
+            "Choose a password that has to be typed before WellShare can be uninstalled. It stops you, or anyone holding your phone, from removing it on impulse.")
+        val first = ui.passwordInput("Password (at least ${LockMath.MIN_LENGTH} characters)")
+        val second = ui.passwordInput("Type it again")
+        col.addView(first, ui.fullWidth()); col.addView(ui.gap(12))
+        col.addView(second, ui.fullWidth()); col.addView(ui.gap(8))
+        val status = ui.small("", ui.error)
+        col.addView(status); col.addView(ui.gap(10))
+        col.addView(section("Good to know", listOf(
+            "It's your password. Your mentor never sees it, and WellShare can't show it to you later.",
+            "Android asks you to confirm on the next screen.",
+            "If you forget it, your mentor can reset your phone link. That also deletes your reports.",
+        )), ui.fullWidth())
+        lateinit var set: View
+        set = ui.button("Set password") {
+            val typed = first.text.toString()
+            val problem = LockMath.problem(typed, second.text.toString())
+            if (problem != null) { status.text = problem; return@button }
+            set.isEnabled = false
+            Thread {
+                val hash = LockMath.hash(typed) // slow on purpose
+                main.post {
+                    prefs.lockAsked = true
+                    prefs.lockTries = 0
+                    prefs.lockHash = hash
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(UninstallLock.activateIntent(this), REQ_LOCK)
+                    } catch (_: Exception) {
+                        prefs.lockHash = null
+                        toast("This phone doesn't support an uninstall password.")
+                        render()
+                    }
+                }
+            }.start()
+        }
+        col.addView(set, ui.fullWidth())
+        col.addView(ui.gap(10))
+        col.addView(ui.button("Skip for now", primary = false) {
+            prefs.lockAsked = true
+            render()
+        }, ui.fullWidth())
+        setScreen(col)
+    }
+
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_LOCK) return
+        if (UninstallLock.isOn(this)) toast("Uninstall password is on.")
+        else { prefs.lockHash = null; toast("Uninstall password not set. You can add it later in Settings.") }
+    }
+
+    private fun lockSection(col: LinearLayout) {
+        val on = UninstallLock.isOn(this)
+        val lock = block(col, "Uninstall password", when {
+            !on -> "Off. WellShare can be uninstalled without a password."
+            Watcher.isEnabled(this) -> "On. WellShare asks for your password before it can be uninstalled."
+            else -> "On, but it won't be asked for until you turn on WellShare in Accessibility."
+        })
+        lock.addView(ui.button(if (on) "Turn off" else "Set a password", primary = false) {
+            if (on) startActivity(UnlockActivity.intent(this, guard = false)) else showLockSetup()
+        }, ui.fullWidth())
     }
 
     // ---------- Updates ----------
@@ -952,6 +1025,8 @@ class MainActivity : Activity() {
             }
         }, ui.fullWidth())
 
+        lockSection(col)
+
         val privacy = block(col, "Privacy")
         privacy.addView(ui.item("What your mentor sees", "And what is never collected", left = ui.iconTile(R.drawable.ic_lock), onClick = { showPrivacy() }), ui.fullWidth())
         if (SHOW_STOP_SHARING) {
@@ -1006,6 +1081,7 @@ class MainActivity : Activity() {
                         Notify.cancel(this)
                         SitesStore(this).clear()
                         prefs.clearRegistration()
+                        UninstallLock.turnOff(this)
                         prefs.consented = false
                         prefs.controlsAccepted = false
                         days = emptyList()
@@ -1013,6 +1089,7 @@ class MainActivity : Activity() {
                         prefs.safetyAsked = false
                         prefs.backgroundAsked = false
                         prefs.updatesAsked = false
+                        prefs.lockAsked = false
                         render()
                     }
                 }.start()

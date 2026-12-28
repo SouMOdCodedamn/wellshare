@@ -87,6 +87,28 @@
             android:taskAffinity="org.wellshare.app.block"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Asks for the uninstall password -->
+        <activity
+            android:name=".UnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="org.wellshare.app.unlock"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Lets the student protect WellShare from being uninstalled. Has no powers over the phone. Only the system can call it. -->
+        <receiver
+            android:name=".LockReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".SyncJobService"
             android:exported="false"

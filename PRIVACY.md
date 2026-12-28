@@ -23,7 +23,7 @@ Share this with participants before they install the app. Edit the contact line 
 
 **What it never collects:** messages, photos, contacts, call logs, passwords, what you type, full web addresses or searches, what you watch or read inside apps, or your location outside an SOS.
 
-**Why it needs Accessibility:** Android only lets an app close other apps or read a browser's address bar through the Accessibility setting. WellShare uses it for those two things only: following your mentor's rules, and noting site names.
+**Why it needs Accessibility:** Android only lets an app close other apps or read a browser's address bar through the Accessibility setting. WellShare uses it to follow your mentor's rules and to note site names. If you set an uninstall password, it also uses it to ask for that password.
 
 **Who can see it:** only the mentors of your group, after signing in. Other students can't see your data. The phone app can send data but can't read anyone's data back.
 
@@ -31,6 +31,7 @@ Share this with participants before they install the app. Edit the contact line 
 
 - Taking part should be voluntary. You see your own numbers, timers and websites in the app.
 - To stop sharing, ask your mentor or uninstall WellShare. After you uninstall it nothing more is sent, and your mentor will see that the reports stopped.
+- You can protect WellShare with an uninstall password. It is optional and yours: it is kept only on your phone in scrambled form, and your mentor never sees it. You can turn it off in WellShare's settings. If you forget it, ask your mentor to reset your phone link.
 - Ask your mentor to "Reset phone link" to delete everything stored about you, including SOS history.
 
 **How long it's kept:** until your mentor resets your link or the programme deletes its database. Website times are kept on your phone for 10 days.

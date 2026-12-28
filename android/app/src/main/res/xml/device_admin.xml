@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only so that WellShare can't be uninstalled without the student's own password.
+     No policies: WellShare can't lock or erase the phone, or change its screen lock. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies />
+</device-admin>

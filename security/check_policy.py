@@ -53,6 +53,7 @@ def android():
     allowed_exported = {
         ".MainActivity": None,  # the launcher screen; anything it does needs a tap by the student
         ".Watcher": "android.permission.BIND_ACCESSIBILITY_SERVICE",  # only the system can bind
+        ".LockReceiver": "android.permission.BIND_DEVICE_ADMIN",  # only the system can call it
     }
     for tag in ("activity", "service", "receiver", "provider", "activity-alias"):
         for c in app.findall(tag):
@@ -66,6 +67,9 @@ def android():
                     check("AND-06", c.get(A + "permission") == need, f"{name} is protected by {need}")
             if tag == "service" and name == ".SyncJobService":
                 check("AND-06", c.get(A + "permission") == "android.permission.BIND_JOB_SERVICE", "Sync job is protected")
+
+    admin = ET.parse(os.path.join(APP, "res/xml/device_admin.xml")).getroot().find("uses-policies")
+    check("AND-09", admin is not None and len(admin) == 0, "The uninstall protection has no power to lock, erase or change the phone")
 
     gradle = read("android/app/build.gradle.kts")
     check("ENC-04", re.search(r"isMinifyEnabled\s*=\s*true", gradle) is not None, "Release build is shrunk and obfuscated (R8)")
@@ -96,6 +100,10 @@ def android():
                 check("AND-08", "FLAG_IMMUTABLE" in window, f"PendingIntent in {os.path.basename(p)} is immutable")
     prefs = code[os.path.join(APP, "java/org/wellshare/app/Prefs.kt")]
     check("ENC-03", 'readSecret("token")' in prefs and "Secure.encrypt" in prefs, "Upload token is stored encrypted (Keystore)")
+    check("ENC-03", 'readSecret("lock_hash")' in prefs and "PBKDF2WithHmacSHA256" in code[os.path.join(APP, "java/org/wellshare/app/LockMath.kt")],
+          "Uninstall password is kept only as a salted hash, encrypted")
+    api = code[os.path.join(APP, "java/org/wellshare/app/Api.kt")] + code[os.path.join(APP, "java/org/wellshare/app/Sync.kt")]
+    check("PRI-05", "lockHash" not in api, "Uninstall password never leaves the phone")
     sites = code[os.path.join(APP, "java/org/wellshare/app/SitesStore.kt")]
     check("ENC-03", "Secure.encrypt" in sites, "Website log is stored encrypted (Keystore)")
     sm = read("android/app/src/main/java/org/wellshare/app/SiteMath.kt")

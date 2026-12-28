@@ -22,7 +22,7 @@ Most tests run automatically on GitHub; the rest are short manual checks before 
 
 | When | What runs | Where to see it |
 |---|---|---|
-| Every push and pull request | Secret scan, 159 security rules, 138 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
+| Every push and pull request | Secret scan, 166 security rules, 138 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
 | Every app build (release or "Run workflow") | APK checks: debuggable, backups, HTTPS-only, permissions, signature, obfuscation, secrets inside the app | "Android app" run → step **Security checks on the APK** |
 | Every dashboard deploy | Strict Content-Security-Policy added; secret key refused; published site scanned for secrets | "Mentor dashboard" run |
 | Every Monday (and on demand) | **Live check** of your real Supabase project and dashboard from the outside | Actions → **Live security check** → run summary |
@@ -33,7 +33,7 @@ To run the automatic checks on your own computer:
 
 ```bash
 python3 security/scan_secrets.py          # secrets in the code
-python3 security/check_policy.py          # 159 security rules
+python3 security/check_policy.py          # 166 security rules
 cd supabase/test && npm install && npm test   # 138 database tests (in-memory Postgres)
 SUPABASE_URL=... SUPABASE_KEY=... DASHBOARD_URL=... python3 security/live_check.py   # live check
 ```
@@ -53,9 +53,10 @@ Android gives every app a private sandbox. These tests make sure WellShare doesn
 | AND-03 | HTTPS only (`usesCleartextTraffic=false`, network config `cleartextTrafficPermitted=false`) | No data is ever sent unencrypted, even by mistake | Auto: rules + APK check |
 | AND-04 | Only the phone's built-in certificate authorities are trusted | A certificate the user (or malware) installs can't be used to intercept traffic | Auto: rules |
 | AND-05 | Permissions match the reviewed list (`security/expected-permissions.txt`) | No permission is added without a deliberate review | Auto: rules + APK check |
-| AND-06 | Only the launcher screen and the Accessibility service are reachable by other apps, and the service only by the system | Other apps can't start hidden screens or services | Auto: rules |
+| AND-06 | Only the launcher screen, the Accessibility service and the uninstall protection are reachable by other apps, and the last two only by the system | Other apps can't start hidden screens or services | Auto: rules |
 | AND-07 | No logging, WebView, code loaded at runtime, shared storage, shell commands, TLS overrides or `http://` URLs | Common Android leak and injection paths are absent | Auto: rules |
 | AND-08 | Every PendingIntent is immutable | Other apps can't hijack the notification's SOS button | Auto: rules |
+| AND-09 | The uninstall protection declares no device admin policies | WellShare can't lock or erase the phone or change its screen lock | Auto: rules |
 
 **Manual check on a test phone or emulator (before each release):**
 1. `adb shell run-as org.wellshare.app ls` should fail ("package not debuggable").
@@ -196,6 +197,7 @@ The app updates itself from this project's GitHub releases (`Updater.kt`). An up
 | PRI-02 | Website tracking keeps site names only: never full addresses, searches or page text; nothing read while typing in the address bar | Auto: unit tests (`SiteMathTest`) + rules |
 | PRI-03 | Location is read only when SOS is pressed | Code review (`Sos.kt` is the only user of location) |
 | PRI-04 | "Reset phone link" deletes all of a student's reports, timers and SOS history | Auto: DB tests |
+| PRI-05 | The uninstall password is stored only as a salted, encrypted hash and never leaves the phone | Auto: unit tests (`LockMathTest`) + rules |
 
 ---
 

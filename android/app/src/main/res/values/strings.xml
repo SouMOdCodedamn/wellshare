@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WellShare</string>
-    <string name="accessibility_description">WellShare uses this for what your mentor set up: it closes apps and websites that are blocked, out of time or outside your quiet hours, and it notes the site name (like youtube.com) open in Chrome and similar browsers. It never reads full web addresses, searches, messages, passwords or what you type.</string>
+    <string name="accessibility_description">WellShare uses this for what your mentor set up: it closes apps and websites that are blocked, out of time or outside your quiet hours, and it notes the site name (like youtube.com) open in Chrome and similar browsers. If you set an uninstall password, it also asks for it before WellShare can be removed. It never reads full web addresses, searches, messages, passwords or what you type.</string>
 </resources>

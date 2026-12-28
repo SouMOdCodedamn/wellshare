@@ -104,6 +104,24 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("updates_asked", false)
         set(v) = sp.edit().putBoolean("updates_asked", v).apply()
 
+    /** Salted hash of the uninstall password (see LockMath); null = none set. Never sent anywhere. */
+    var lockHash: String?
+        get() = readSecret("lock_hash")
+        set(v) = writeSecret("lock_hash", v)
+
+    var lockTries: Int
+        get() = sp.getInt("lock_tries", 0)
+        set(v) = sp.edit().putInt("lock_tries", v).apply()
+
+    var lockLastTryAt: Long
+        get() = sp.getLong("lock_last_try_at", 0L)
+        set(v) = sp.edit().putLong("lock_last_try_at", v).apply()
+
+    /** The student has seen the "uninstall password" setup step. */
+    var lockAsked: Boolean
+        get() = sp.getBoolean("lock_asked", false)
+        set(v) = sp.edit().putBoolean("lock_asked", v).apply()
+
     /** An SOS that could not be sent yet (no internet); sent with the next sync. */
     var pendingSosAt: Long
         get() = sp.getLong("pending_sos_at", 0L)

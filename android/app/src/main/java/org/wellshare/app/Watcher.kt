@@ -20,9 +20,10 @@ import android.view.inputmethod.InputMethodManager
 import java.time.LocalDateTime
 
 /**
- * Runs while the student has turned WellShare on in Accessibility settings. It does two things only:
+ * Runs while the student has turned WellShare on in Accessibility settings. It does three things only:
  *  1. Notes which website (site name only) is open in Chrome-family browsers, and for how long.
  *  2. Closes apps and websites the mentor's rules don't allow right now: blocked, out of time, or quiet hours.
+ *  3. If the student set an uninstall password, asks for it on Android's page that switches that protection off.
  * It never reads messages, passwords, or what the student types.
  */
 class Watcher : AccessibilityService() {
@@ -51,6 +52,8 @@ class Watcher : AccessibilityService() {
         private const val RULES_EVERY_MS = 15 * 60 * 1000L
         private const val RULES_PENDING_MS = 60 * 1000L
         private const val MAX_SEGMENT_MS = 3 * 60 * 60 * 1000L
+        /** Android's page that switches a device admin app off, whatever package it lives in. */
+        private const val ADMIN_PAGE = "DeviceAdminAdd"
 
         fun isEnabled(context: Context): Boolean {
             val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -166,6 +169,8 @@ class Watcher : AccessibilityService() {
         when (e.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (pkg == "com.android.systemui" || pkg in imes) return
+                adminPage = e.className?.contains(ADMIN_PAGE) == true
+                if (adminPage && UninstallLock.isOn(this)) guardUninstall(0)
                 if (!isActivity(pkg, e.className?.toString())) return
                 onForeground(pkg)
             }
@@ -215,6 +220,27 @@ class Watcher : AccessibilityService() {
                 false
             }
         }
+    }
+
+    // ---------- uninstall password ----------
+
+    private var adminPage = false
+
+    /** Only for WellShare's own entry: other apps' pages are left alone. The page may still be drawing, so look a few times. */
+    private fun guardUninstall(attempt: Int) {
+        if (!adminPage) return
+        val root = try { rootInActiveWindow } catch (_: Exception) { null }
+        val ours = root != null && root.packageName?.toString() != packageName &&
+            root.findAccessibilityNodeInfosByText(getString(R.string.app_name)).isNotEmpty()
+        if (ours) {
+            adminPage = false
+            try {
+                startActivity(UnlockActivity.intent(this, guard = true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (_: Exception) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        } else if (attempt < 10) main.postDelayed({ guardUninstall(attempt + 1) }, 150)
     }
 
     // ---------- rules: timers, blocks, quiet hours, daily limit ----------

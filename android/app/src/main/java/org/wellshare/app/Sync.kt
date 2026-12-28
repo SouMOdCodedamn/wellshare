@@ -48,6 +48,7 @@ object Sync {
             prefs.lastError = e.message
             if (e.code == "INVALID_TOKEN" || e.code == "DEVICE_MISMATCH") {
                 prefs.clearRegistration()
+                UninstallLock.turnOff(context) // the mentor reset this phone: never keep it locked
                 prefs.lastError = e.message
                 Notify.cancel(context)
                 cancel(context)

@@ -58,3 +58,9 @@ jobs:
           ../kotlinc/bin/kotlinc app/src/main/java/org/wellshare/app/RulesMath.kt \
             app/src/test/java/org/wellshare/app/RulesMathTest.kt -include-runtime -d rules-test.jar
           java -cp rules-test.jar org.wellshare.app.RulesMathTestKt
+      - name: Run uninstall password tests
+        working-directory: android
+        run: |
+          ../kotlinc/bin/kotlinc app/src/main/java/org/wellshare/app/LockMath.kt \
+            app/src/test/java/org/wellshare/app/LockMathTest.kt -include-runtime -d lock-test.jar
+          java -cp lock-test.jar org.wellshare.app.LockMathTestKt

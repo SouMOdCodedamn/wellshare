@@ -248,6 +248,11 @@ class Ui(private val ctx: Context) {
         background = round(surface, 10, line2)
     }
 
+    fun passwordInput(hint: String) = input(hint).apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        typeface = regular // the password type switches to a typewriter font
+    }
+
     // ---------- small charts ----------
 
     /** A thin progress line, value 0..1. */
