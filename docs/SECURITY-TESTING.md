@@ -22,7 +22,7 @@ Most tests run automatically on GitHub; the rest are short manual checks before 
 
 | When | What runs | Where to see it |
 |---|---|---|
-| Every push and pull request | Secret scan, 166 security rules, 138 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
+| Every push and pull request | Secret scan, 184 security rules, 162 database tests, app logic tests, CodeQL | GitHub **Actions** tab; CodeQL results under **Security → Code scanning** |
 | Every app build (release or "Run workflow") | APK checks: debuggable, backups, HTTPS-only, permissions, signature, obfuscation, secrets inside the app | "Android app" run → step **Security checks on the APK** |
 | Every dashboard deploy | Strict Content-Security-Policy added; secret key refused; published site scanned for secrets | "Mentor dashboard" run |
 | Every Monday (and on demand) | **Live check** of your real Supabase project and dashboard from the outside | Actions → **Live security check** → run summary |
@@ -33,8 +33,8 @@ To run the automatic checks on your own computer:
 
 ```bash
 python3 security/scan_secrets.py          # secrets in the code
-python3 security/check_policy.py          # 166 security rules
-cd supabase/test && npm install && npm test   # 138 database tests (in-memory Postgres)
+python3 security/check_policy.py          # 184 security rules
+cd supabase/test && npm install && npm test   # 162 database tests (in-memory Postgres)
 SUPABASE_URL=... SUPABASE_KEY=... DASHBOARD_URL=... python3 security/live_check.py   # live check
 ```
 
@@ -127,10 +127,11 @@ On an emulator with a **debug** build: route traffic through mitmproxy and use t
 | DB-01 | Row Level Security is on for every table | Auto: rules |
 | DB-02 | Phones (anon) have no direct table access; nothing granted to PUBLIC | Auto: rules + DB tests + live check |
 | DB-03 | Every `security definer` function pins `search_path` (prevents function hijacking) | Auto: rules |
-| DB-04 | Default execute rights revoked; phones can call only the 6 phone functions; `setup_group` only from the SQL Editor | Auto: rules + DB tests |
+| DB-04 | Default execute rights revoked; phones can call only the 10 phone functions; `setup_group` only from the SQL Editor | Auto: rules + DB tests |
 | DB-05 | One phone = one participant; one roll number = one phone; second user profile refused | Auto: DB tests |
 | DB-06 | A mentor sees and changes only their own group (reports, timers, SOS, reset), even when asking for another group's ID | Auto: DB tests |
 | DB-07 | Mentors can't edit reports or fake usage | Auto: DB tests |
+| DB-08 | Uninstall passwords and wrong tries can't be read directly, not even by mentors; only through functions that check the mentor's group | Auto: rules + DB tests |
 
 ---
 
@@ -197,7 +198,7 @@ The app updates itself from this project's GitHub releases (`Updater.kt`). An up
 | PRI-02 | Website tracking keeps site names only: never full addresses, searches or page text; nothing read while typing in the address bar | Auto: unit tests (`SiteMathTest`) + rules |
 | PRI-03 | Location is read only when SOS is pressed | Code review (`Sos.kt` is the only user of location) |
 | PRI-04 | "Reset phone link" deletes all of a student's reports, timers and SOS history | Auto: DB tests |
-| PRI-05 | The uninstall password is stored only as a salted, encrypted hash and never leaves the phone | Auto: unit tests (`LockMathTest`) + rules |
+| PRI-05 | Uninstall password: the student is told that the mentor can see it before choosing it; only mentors of their own group can read it; wrong tries are reported without what was typed; it is deleted when turned off | Auto: DB tests + rules |
 
 ---
 

@@ -48,6 +48,7 @@ object RulesStore {
         val before = all(c).requests.associate { it.id to it.status }
         prefs.rulesJson = o.toString()
         prefs.lastRulesAt = System.currentTimeMillis()
+        if (o.optBoolean("release_lock")) UninstallLock.released(c)
         val rules = all(c)
         prefs.limits = rules.limits
         prefs.allowanceJson = write(RulesMath.applyApproved(

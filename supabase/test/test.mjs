@@ -384,6 +384,57 @@ await db.query(`delete from participants where id = $1`, [s1.participant_id]);
 await asOwner();
 ok((await db.query(`select (select count(*) from time_requests where participant_id=$1)::int + (select count(*) from schedules where participant_id=$1)::int as n`, [s1.participant_id])).rows[0].n === 0, 'reset removes the student\'s rules and requests');
 
+// ===================== v4: uninstall password =====================
+console.log('v4: uninstall password');
+await asRole('anon');
+const DEV_E = H('e');
+const e1 = await reg('BLOCKA25', 'Ira Sen', 'CS160', DEV_E);
+const setLock = (tok, dev, pw) => db.query(`select public.set_uninstall_lock($1,$2,$3) as r`, [tok, dev, pw]).then(x => x.rows[0].r);
+const lockEvents = (tok, dev, ev) => db.query(`select public.report_lock_events($1,$2,$3::jsonb) as r`, [tok, dev, JSON.stringify(ev)]).then(x => x.rows[0].r);
+ok((await rules(e1.token, DEV_E)).release_lock === false, 'nothing to release before a password is set');
+await setLock(e1.token, DEV_E, 'river-mango-482');
+await expectError(`select public.set_uninstall_lock($1,$2,'short')`, [e1.token, DEV_E], 'BAD_PASSWORD', 'a password under 6 characters is refused');
+await expectError(`select public.set_uninstall_lock($1,$2,null)`, [e1.token, DEV_E], 'BAD_PASSWORD', 'an empty password is refused');
+await expectError(`select public.set_uninstall_lock($1,$2,'river-mango-482')`, [e1.token, DEV_A], 'DEVICE_MISMATCH', 'only from the phone it belongs to');
+await expectError(`select * from uninstall_locks`, [], 'permission denied', 'phones cannot read the passwords');
+await expectError(`select public.mentor_lock_password($1)`, [e1.participant_id], 'permission denied', 'phones cannot call the mentor function');
+ok((await lockEvents(e1.token, DEV_E, [{ kind: 'wrong', ago_sec: 120 }, { kind: 'wrong', ago_sec: 60 }, { kind: 'help' }, { kind: 'typed', text: 'secret' }])).saved === 3, 'wrong tries and a request for help are saved, anything else is dropped');
+await expectError(`select public.report_lock_events($1,$2,'{}'::jsonb)`, [e1.token, DEV_E], 'BAD_PAYLOAD', 'events must be a list');
+
+await asRole('authenticated', M1);
+let lk = (await db.query(`select * from mentor_locks($1)`, [groupA])).rows;
+ok(lk.length === 1 && lk[0].participant_id === e1.participant_id && lk[0].set_at && !lk[0].released_at, 'mentor sees who has a password set');
+ok(lk[0].events.length === 3 && lk[0].events[0].kind === 'help' && lk[0].events.filter(x => x.kind === 'wrong').length === 2, 'mentor sees each wrong try and the request for help, newest first');
+ok(!JSON.stringify(lk).includes('river') && !JSON.stringify(lk).includes('secret'), 'the list holds no password and nothing that was typed');
+ok((await db.query(`select public.mentor_lock_password($1) as p`, [e1.participant_id])).rows[0].p === 'river-mango-482', 'mentor can look up the password to help');
+await expectError(`select * from uninstall_locks`, [], 'permission denied', 'mentors cannot read the table directly');
+await expectError(`select * from lock_events`, [], 'permission denied', 'nor the events');
+await asRole('authenticated', M2);
+ok((await db.query(`select * from mentor_locks($1)`, [groupA])).rows.length === 0, 'other mentor sees nothing');
+await expectError(`select public.mentor_lock_password($1)`, [e1.participant_id], 'NOT_ALLOWED', 'other mentor cannot see the password');
+await expectError(`select public.mentor_release_lock($1)`, [e1.participant_id], 'NOT_ALLOWED', 'other mentor cannot turn it off');
+
+await asRole('anon');
+await up2(e1.token, DEV_E, [], { usage_access: true, watcher: true, lock: true });
+ok((await rules(e1.token, DEV_E)).release_lock === false, 'a normal report keeps the password on');
+await asRole('authenticated', M1);
+await db.query(`select public.mentor_release_lock($1)`, [e1.participant_id]);
+await asRole('anon');
+ok((await rules(e1.token, DEV_E)).release_lock === true, 'after the mentor turns it off, the phone is told');
+await up2(e1.token, DEV_E, [], { usage_access: true, watcher: true });
+ok((await rules(e1.token, DEV_E)).release_lock === true, 'an older app that does not report it changes nothing');
+await up2(e1.token, DEV_E, [], { usage_access: true, watcher: true, lock: false });
+ok((await rules(e1.token, DEV_E)).release_lock === false, 'once the phone reports it is off, the password is deleted');
+await asRole('authenticated', M1);
+ok((await db.query(`select public.mentor_lock_password($1) as p`, [e1.participant_id])).rows[0].p === null, 'and the mentor can no longer see it');
+await asRole('anon');
+await setLock(e1.token, DEV_E, 'new-one-77');
+for (let i = 0; i < 3; i++) await lockEvents(e1.token, DEV_E, Array.from({ length: 20 }, () => ({ kind: 'wrong' })));
+await asOwner();
+ok((await db.query(`select count(*)::int n from lock_events where participant_id=$1`, [e1.participant_id])).rows[0].n === 40, 'at most 40 events a day are kept');
+await db.query(`delete from participants where id=$1`, [e1.participant_id]);
+ok((await db.query(`select (select count(*) from uninstall_locks)::int + (select count(*) from lock_events)::int as n`)).rows[0].n === 0, 'reset deletes the password and the events');
+
 // ===================== Upgrade from v1 =====================
 console.log('Upgrade: v1 database -> v2 keeps data');
 const v1Path = new URL('./fixtures/schema_v1.sql', import.meta.url);

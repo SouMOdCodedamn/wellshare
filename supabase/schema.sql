@@ -175,6 +175,25 @@ create table if not exists public.time_requests (
   decided_by      uuid
 );
 
+-- v4: the optional uninstall password. The student chooses it and is told that the mentor can see it,
+-- so the mentor can help if it is forgotten. One row = the password is on.
+create table if not exists public.uninstall_locks (
+  participant_id uuid primary key references public.participants(id) on delete cascade,
+  password       text not null check (length(password) between 6 and 64),
+  set_at         timestamptz not null default now(),
+  released_at    timestamptz,                 -- a mentor turned it off; the phone follows at its next check
+  released_by    uuid
+);
+
+-- A wrong password was typed, or the student asked for help. What was typed is never sent.
+create table if not exists public.lock_events (
+  id              uuid primary key default gen_random_uuid(),
+  participant_id  uuid not null references public.participants(id) on delete cascade,
+  kind            text not null check (kind in ('wrong', 'help')),
+  created_at      timestamptz not null default now()
+);
+create index if not exists lock_events_participant_idx on public.lock_events(participant_id, created_at desc);
+
 create index if not exists block_rules_group_idx on public.block_rules(group_id);
 create index if not exists schedules_group_idx on public.schedules(group_id);
 create index if not exists time_requests_participant_idx on public.time_requests(participant_id, created_at desc);
@@ -196,12 +215,16 @@ alter table public.block_rules    enable row level security;
 alter table public.schedules      enable row level security;
 alter table public.daily_limits   enable row level security;
 alter table public.time_requests  enable row level security;
+alter table public.uninstall_locks enable row level security;   -- no policies: mentors go through the mentor_lock_* functions
+alter table public.lock_events     enable row level security;   -- no policies either
 alter table public.register_attempts enable row level security;   -- no policies: never readable through the API
 
 -- Phones use the public key ("anon"): give that role no direct table access.
 revoke all on public.groups, public.mentors, public.participants, public.device_secrets,
               public.daily_usage, public.app_limits, public.sos_events, public.register_attempts,
               public.block_rules, public.schedules, public.daily_limits, public.time_requests from anon;
+revoke all on public.uninstall_locks, public.lock_events from anon;
+revoke all on public.uninstall_locks, public.lock_events from authenticated;
 -- Mentors (role "authenticated") may only read, and remove a participant.
 -- Every other change goes through the mentor_* functions below.
 revoke all on public.groups, public.mentors, public.participants, public.device_secrets,
@@ -386,7 +409,8 @@ as $$
                                           'day', r.day) order by r.created_at desc)
         from (select * from public.time_requests
                where participant_id = p_pid and created_at > now() - interval '36 hours'
-               order by created_at desc limit 12) r), '[]'::jsonb)
+               order by created_at desc limit 12) r), '[]'::jsonb),
+    'release_lock', exists (select 1 from public.uninstall_locks l where l.participant_id = p_pid and l.released_at is not null)
   );
 $$;
 
@@ -500,7 +524,7 @@ $$;
 --   [{"day":"2026-10-14","screen_time_sec":12345,"unlocks":80,"night_sec":600,
 --     "apps":[{"pkg":"com.instagram.android","name":"Instagram","sec":3600,"opens":25}],
 --     "sites":[{"domain":"youtube.com","sec":1200}]}]
--- p_status: {"usage_access":true,"watcher":true,"notifications":true,"features":3}
+-- p_status: {"usage_access":true,"watcher":true,"notifications":true,"features":3,"lock":false}
 drop function if exists public.upload_usage(text, text, jsonb, text);
 create or replace function public.upload_usage(
   p_token       text,
@@ -573,6 +597,11 @@ begin
                                  else least(greatest(coalesce((p_status->>'features')::int, 0), 0), 100) end,
          stopped_at       = null
    where id = v_pid;
+
+  -- The uninstall password is off on the phone: forget it here too.
+  if p_status->>'lock' = 'false' then
+    delete from public.uninstall_locks where participant_id = v_pid;
+  end if;
 
   select g.* into v_group from public.groups g
     join public.participants p on p.group_id = g.id where p.id = v_pid;
@@ -743,6 +772,53 @@ begin
           left(btrim(coalesce(p_reason, '')), 140), p_day)
   returning id into v_id;
   return json_build_object('id', v_id, 'rules', public._rules_for(v_pid));
+end;
+$$;
+
+-- The student chose an uninstall password (they were told that their mentor can see it).
+create or replace function public.set_uninstall_lock(p_token text, p_device_hash text, p_password text)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_pid uuid := public._phone_participant(p_token, p_device_hash);
+begin
+  if p_password is null or length(p_password) not between 6 and 64 then
+    raise exception 'BAD_PASSWORD';
+  end if;
+  insert into public.uninstall_locks (participant_id, password) values (v_pid, p_password)
+    on conflict (participant_id) do update
+      set password = excluded.password, set_at = now(), released_at = null, released_by = null;
+  return json_build_object('ok', true);
+end;
+$$;
+
+-- Wrong uninstall passwords and requests for help, so the mentor can check in.
+-- p_events: [{"kind":"wrong","ago_sec":12}]. Only the kind and the time, never what was typed.
+create or replace function public.report_lock_events(p_token text, p_device_hash text, p_events jsonb)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_pid   uuid := public._phone_participant(p_token, p_device_hash);
+  v_room  int;
+  v_saved int;
+begin
+  if jsonb_typeof(p_events) is distinct from 'array' or jsonb_array_length(p_events) > 20 then
+    raise exception 'BAD_PAYLOAD';
+  end if;
+  -- far more than a person can cause (3 tries, then a day's wait); anything above is dropped
+  select greatest(40 - count(*), 0) into v_room from public.lock_events
+   where participant_id = v_pid and created_at > now() - interval '24 hours';
+  insert into public.lock_events (participant_id, kind, created_at)
+  select v_pid, e->>'kind', now() - make_interval(secs => least(greatest(coalesce((e->>'ago_sec')::int, 0), 0), 604800))
+    from jsonb_array_elements(p_events) e
+   where e->>'kind' in ('wrong', 'help')
+   limit v_room;
+  get diagnostics v_saved = row_count;
+  return json_build_object('saved', v_saved);
 end;
 $$;
 
@@ -1147,6 +1223,66 @@ begin
 end;
 $$;
 
+-- Who uses an uninstall password, and who may need a hand with it. The password itself is not in here.
+create or replace function public.mentor_locks(p_group uuid)
+returns table (
+  participant_id uuid,
+  set_at         timestamptz,
+  released_at    timestamptz,
+  events         jsonb        -- last 30 days, newest first: [{"kind","at"}]
+)
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select p.id, l.set_at, l.released_at,
+         coalesce((select jsonb_agg(jsonb_build_object('kind', e.kind, 'at', e.created_at) order by e.created_at desc)
+                     from (select * from public.lock_events x
+                            where x.participant_id = p.id and x.created_at > now() - interval '30 days'
+                            order by x.created_at desc limit 50) e), '[]'::jsonb)
+    from public.participants p
+    left join public.uninstall_locks l on l.participant_id = p.id
+   where p.group_id = p_group and public.is_mentor_of(p_group)
+     and (l.participant_id is not null
+          or exists (select 1 from public.lock_events x where x.participant_id = p.id and x.created_at > now() - interval '30 days'));
+$$;
+
+-- The password, for a mentor of that student's group only. NULL = none set.
+create or replace function public.mentor_lock_password(p_participant uuid)
+returns text
+language plpgsql stable security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_group uuid;
+begin
+  select group_id into v_group from public.participants where id = p_participant;
+  if v_group is null or not public.is_mentor_of(v_group) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  return (select password from public.uninstall_locks where participant_id = p_participant);
+end;
+$$;
+
+-- Turns the uninstall password off for a student who is stuck. Reports and history stay.
+create or replace function public.mentor_release_lock(p_participant uuid)
+returns json
+language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_group uuid;
+begin
+  select group_id into v_group from public.participants where id = p_participant;
+  if v_group is null or not public.is_mentor_of(v_group) then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  update public.uninstall_locks
+     set released_at = coalesce(released_at, now()), released_by = coalesce(released_by, auth.uid())
+   where participant_id = p_participant;
+  return json_build_object('ok', true);
+end;
+$$;
+
 -- The phone number the SOS button calls (empty = none).
 create or replace function public.mentor_set_sos_phone(p_group uuid, p_phone text)
 returns json
@@ -1233,6 +1369,11 @@ revoke execute on function public.mentor_remove_schedule(uuid) from public, anon
 revoke execute on function public.mentor_set_daily_limit(uuid,uuid,integer) from public, anon, authenticated;
 revoke execute on function public.mentor_requests(uuid,int) from public, anon, authenticated;
 revoke execute on function public.mentor_decide_request(uuid,boolean,integer) from public, anon, authenticated;
+revoke execute on function public.set_uninstall_lock(text,text,text) from public, anon, authenticated;
+revoke execute on function public.report_lock_events(text,text,jsonb) from public, anon, authenticated;
+revoke execute on function public.mentor_locks(uuid) from public, anon, authenticated;
+revoke execute on function public.mentor_lock_password(uuid) from public, anon, authenticated;
+revoke execute on function public.mentor_release_lock(uuid) from public, anon, authenticated;
 
 -- Phone functions
 grant execute on function public.register_device(text,text,text,text,text,text,text,text) to anon, authenticated;
@@ -1243,6 +1384,8 @@ grant execute on function public.sos_status(text,text,uuid)                     
 grant execute on function public.report_stopped(text,text)                                 to anon, authenticated;
 grant execute on function public.phone_rules(text,text) to anon, authenticated;
 grant execute on function public.request_time(text,text,text,text,text,integer,text,date) to anon, authenticated;
+grant execute on function public.set_uninstall_lock(text,text,text) to anon, authenticated;
+grant execute on function public.report_lock_events(text,text,jsonb) to anon, authenticated;
 -- Mentor functions
 grant execute on function public.mentor_overview(uuid,date,int)                             to authenticated;
 grant execute on function public.mentor_participant_days(uuid,date,int)                     to authenticated;
@@ -1259,4 +1402,7 @@ grant execute on function public.mentor_remove_schedule(uuid) to authenticated;
 grant execute on function public.mentor_set_daily_limit(uuid,uuid,integer) to authenticated;
 grant execute on function public.mentor_requests(uuid,int) to authenticated;
 grant execute on function public.mentor_decide_request(uuid,boolean,integer) to authenticated;
+grant execute on function public.mentor_locks(uuid) to authenticated;
+grant execute on function public.mentor_lock_password(uuid) to authenticated;
+grant execute on function public.mentor_release_lock(uuid) to authenticated;
 -- setup_group: no grants -> only the SQL Editor (database owner) can run it.

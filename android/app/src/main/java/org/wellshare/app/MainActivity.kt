@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -215,6 +216,7 @@ class MainActivity : Activity() {
         "Whether WellShare's permissions are on",
         "Your name, roll number and phone model",
         "Your location, only when you press SOS",
+        "Your uninstall password, only if you choose to set one, and when a wrong one is typed",
     )
     private val neverCollected = listOf(
         "Messages, photos, contacts or call logs",
@@ -471,36 +473,39 @@ class MainActivity : Activity() {
 
     /** Optional: the student picks a password, then confirms on Android's own page. */
     private fun showLockSetup() {
-        val col = setupPage(0, "Protect WellShare with a password",
-            "Choose a password that has to be typed before WellShare can be uninstalled. It stops you, or anyone holding your phone, from removing it on impulse.")
-        val first = ui.passwordInput("Password (at least ${LockMath.MIN_LENGTH} characters)")
-        val second = ui.passwordInput("Type it again")
-        col.addView(first, ui.fullWidth()); col.addView(ui.gap(12))
-        col.addView(second, ui.fullWidth()); col.addView(ui.gap(8))
+        val col = setupPage(0, "Add an uninstall password?",
+            "On a hard day it's easy to remove WellShare and regret it later. A password gives you a moment to think first. It's your choice, and you can turn it off with the same password.")
+        // Shown while typing: the mentor can see it anyway, and a typo would lock the student out.
+        val input = ui.input("Choose a password", maxLength = LockMath.MAX_LENGTH).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            typeface = ui.regular
+        }
+        col.addView(input, ui.fullWidth())
+        col.addView(ui.link("Suggest one for me") { input.setText(LockMath.suggest()); input.setSelection(input.text.length) }.apply { setPadding(0, ui.dp(10), ui.dp(10), ui.dp(10)) })
         val status = ui.small("", ui.error)
-        col.addView(status); col.addView(ui.gap(10))
-        col.addView(section("Good to know", listOf(
-            "It's your password. Your mentor never sees it, and WellShare can't show it to you later.",
-            "Android asks you to confirm on the next screen.",
-            "If you forget it, your mentor can reset your phone link. That also deletes your reports.",
+        col.addView(status)
+        col.addView(ui.small("Your mentor can see this password. Don't use one from your bank, UPI, email or phone lock.", ui.warn))
+        col.addView(ui.gap(20))
+        col.addView(section("How your mentor can help", listOf(
+            "If you forget the password, they can tell you, or turn it off for you.",
+            "They hear about it when a wrong password is typed, so they can check in with you. What was typed is never sent.",
+            "After ${LockMath.TRIES} wrong tries there's a 24-hour break. They can end it any time.",
         )), ui.fullWidth())
         lateinit var set: View
         set = ui.button("Set password") {
-            val typed = first.text.toString()
-            val problem = LockMath.problem(typed, second.text.toString())
+            val typed = input.text.toString().trim()
+            val problem = LockMath.problem(typed)
             if (problem != null) { status.text = problem; return@button }
             set.isEnabled = false
             Thread {
-                val hash = LockMath.hash(typed) // slow on purpose
+                UninstallLock.choose(this, typed) // slow on purpose
                 main.post {
                     prefs.lockAsked = true
-                    prefs.lockTries = 0
-                    prefs.lockHash = hash
                     try {
                         @Suppress("DEPRECATION")
                         startActivityForResult(UninstallLock.activateIntent(this), REQ_LOCK)
                     } catch (_: Exception) {
-                        prefs.lockHash = null
+                        UninstallLock.forget(this)
                         toast("This phone doesn't support an uninstall password.")
                         render()
                     }
@@ -509,7 +514,7 @@ class MainActivity : Activity() {
         }
         col.addView(set, ui.fullWidth())
         col.addView(ui.gap(10))
-        col.addView(ui.button("Skip for now", primary = false) {
+        col.addView(ui.button("No thanks", primary = false) {
             prefs.lockAsked = true
             render()
         }, ui.fullWidth())
@@ -521,18 +526,18 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_LOCK) return
-        if (UninstallLock.isOn(this)) toast("Uninstall password is on.")
-        else { prefs.lockHash = null; toast("Uninstall password not set. You can add it later in Settings.") }
+        if (UninstallLock.isOn(this)) { toast("Uninstall password is on."); runSync {} }
+        else { UninstallLock.forget(this); toast("No password set. You can add one later in Settings.") }
     }
 
     private fun lockSection(col: LinearLayout) {
         val on = UninstallLock.isOn(this)
         val lock = block(col, "Uninstall password", when {
-            !on -> "Off. WellShare can be uninstalled without a password."
-            Watcher.isEnabled(this) -> "On. WellShare asks for your password before it can be uninstalled."
+            !on -> "Off. You can add one to give yourself a moment before removing WellShare."
+            Watcher.isEnabled(this) -> "On. Your mentor can see it and help if you forget it."
             else -> "On, but it won't be asked for until you turn on WellShare in Accessibility."
         })
-        lock.addView(ui.button(if (on) "Turn off" else "Set a password", primary = false) {
+        lock.addView(ui.button(if (on) "Turn off" else "Add a password", primary = false) {
             if (on) startActivity(UnlockActivity.intent(this, guard = false)) else showLockSetup()
         }, ui.fullWidth())
     }

@@ -104,18 +104,39 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("updates_asked", false)
         set(v) = sp.edit().putBoolean("updates_asked", v).apply()
 
-    /** Salted hash of the uninstall password (see LockMath); null = none set. Never sent anywhere. */
+    /** Salted hash of the uninstall password (see LockMath); null = none set. */
     var lockHash: String?
         get() = readSecret("lock_hash")
         set(v) = writeSecret("lock_hash", v)
+
+    /** The password itself, encrypted, only until it has reached the mentor's dashboard. */
+    var lockToSend: String?
+        get() = readSecret("lock_to_send")
+        set(v) = writeSecret("lock_to_send", v)
 
     var lockTries: Int
         get() = sp.getInt("lock_tries", 0)
         set(v) = sp.edit().putInt("lock_tries", v).apply()
 
-    var lockLastTryAt: Long
-        get() = sp.getLong("lock_last_try_at", 0L)
-        set(v) = sp.edit().putLong("lock_last_try_at", v).apply()
+    /** When the last wrong try was: by the clock, by the phone's uptime, and during which start of the phone. */
+    var lockTryClock: Long
+        get() = sp.getLong("lock_try_clock", 0L)
+        set(v) = sp.edit().putLong("lock_try_clock", v).apply()
+    var lockTryUptime: Long
+        get() = sp.getLong("lock_try_uptime", 0L)
+        set(v) = sp.edit().putLong("lock_try_uptime", v).apply()
+    var lockTryBoot: Int
+        get() = sp.getInt("lock_try_boot", 0)
+        set(v) = sp.edit().putInt("lock_try_boot", v).apply()
+
+    var lockHelpAt: Long
+        get() = sp.getLong("lock_help_at", 0L)
+        set(v) = sp.edit().putLong("lock_help_at", v).apply()
+
+    /** Wrong tries and requests for help that still have to be sent, as "wrong@time,help@time". */
+    var lockEvents: String?
+        get() = sp.getString("lock_events", null)
+        set(v) = sp.edit().putString("lock_events", v).apply()
 
     /** The student has seen the "uninstall password" setup step. */
     var lockAsked: Boolean

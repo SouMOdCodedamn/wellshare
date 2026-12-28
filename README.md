@@ -18,7 +18,7 @@ An open-source Android app plus a mentor dashboard, built for hostels where ever
 - **Blocks and a daily limit:** block apps or websites, or set one screen-time limit for the whole phone. Phone calls, SMS, the alarm clock, Settings and SOS always work.
 - **Ask for more time:** the student asks from the block screen, the mentor approves or declines on the dashboard, and the phone follows within a minute or two.
 - **SOS button:** calls the mentor and sends an alert with the student's location, shown at the top of the dashboard.
-- **Uninstall password (optional):** a student can choose a password that has to be typed before WellShare can be uninstalled.
+- **Uninstall password (optional):** a student can choose a password that gives them a moment to think before removing WellShare. Their mentor can see it, hears about wrong tries, and can help if it's forgotten.
 - **Updates itself:** new versions install automatically from your GitHub releases. Students install the app once and never download it again.
 - **Alerts:** the dashboard flags students who stop reporting (app uninstalled, phone off), turn off permissions or stop sharing.
 - **One phone = one participant.** A phone can't register a second student, not even from a second user profile, a work profile or after reinstalling. A roll number can't be registered on a second phone.
@@ -157,7 +157,7 @@ On each student's phone:
 7. **Let WellShare run in the background** → **Allow**. Without this, Android delays apps that are rarely opened, sometimes for days.
 8. On Xiaomi, Redmi, Poco, Realme, Oppo, Vivo or OnePlus phones also: **Settings → Apps → WellShare → Battery → No restrictions / Unrestricted**, and turn on **Autostart** if the phone has it. The app shows a button for this.
 9. **Get updates automatically** → **Allow** → turn on **Allow from this source** → back. From now on new versions install by themselves.
-10. **Protect WellShare with a password** (optional) → choose a password → **Activate** on Android's page. Or **Skip for now**; it can be set later under **Settings → Uninstall password**.
+10. **Add an uninstall password?** (optional) → choose one, or tap **Suggest one for me** → **Set password** → **Activate** on Android's page. Or **No thanks**; it can be added later under **Settings → Uninstall password**. The app says that the mentor can see it.
 
 That's it. The phone sends the last 7 days right away and then about every hour when online.
 
@@ -178,6 +178,7 @@ It works on phones and computers. On a phone, open the menu in Chrome and choose
 - **Late-night users:** students averaging 30+ minutes between 00:00 and 05:00.
 - **Group settings:** the **SOS phone number** the SOS button calls, the join code, light or dark theme, and CSV export.
 - Tap a student for: their 30-day chart next to the group average, this week, **each day's top 5 apps and top 5 websites**, their own rules, SOS history, a day-by-day table, and **Reset phone link**.
+- **Uninstall password help:** when a student types a wrong uninstall password or asks for help, they appear under **Needs attention**. Open the student → **Phone and SOS** to show the password or **turn it off for them**; their reports stay. After 3 wrong tries the app takes a 24-hour break, which turning it off ends.
 - **Download CSV** exports the daily numbers for everyone.
 
 Use the numbers to start a conversation. One heavy day is normal; patterns over weeks matter more.
@@ -265,7 +266,8 @@ WellShare also checks when a student opens it. **Settings → Updates** in the a
 - Android keeps roughly 1–2 weeks of usage history, so a phone that is offline for longer loses the oldest days.
 - A student can always uninstall the app or turn permissions off. Android doesn't tell an app it's being uninstalled, so the dashboard detects it as **no report for 12+ hours** (the same signal as a phone that is off or offline).
 - The uninstall password makes removing WellShare a deliberate step, not an impossible one. Android has no way for a normal app to refuse being uninstalled: with Accessibility turned off (the dashboard shows this), or in Android's safe mode, the password isn't asked for. Only phones managed by an organization can block uninstalling completely.
-- A forgotten uninstall password can't be recovered. **Reset phone link** on the dashboard removes the protection at the phone's next sync, and deletes that student's data.
+- The uninstall password is stored in your database in readable form, because mentors need to read it. The app tells students not to reuse a password from anywhere else and offers a made-up one.
+- Mentors hear about wrong uninstall passwords on the dashboard, within about 30 seconds while it is open. There is no push message to the mentor's phone.
 - Timers, quiet hours and blocks can be avoided by turning off Accessibility; the dashboard shows that at the next sync. Phone calls, SMS, the alarm clock, Settings and the home screen are never blocked. Calls inside apps like WhatsApp are blocked together with the app, so allow the app in quiet hours if students need it.
 - Blocked websites work in the browsers listed below. The site's own app has to be blocked separately.
 - Website names are read from the address bar of Chrome, Brave, Edge, Samsung Internet, Vivaldi and Kiwi; Firefox, Opera and DuckDuckGo are best-effort. Only the site name is kept (e.g. `youtube.com`), never full addresses or searches. Incognito tabs are included.
@@ -281,7 +283,7 @@ Tell participants exactly what is collected before they join. [`PRIVACY.md`](PRI
 
 WellShare's protection lives in the database rules, so it holds even though the code is public. The public key inside the app can't read or change anything on its own. Real secrets (the Supabase secret key, the database password, the signing key) are never in the code, and scanners fail the build if one appears. Traffic is HTTPS-only, data on the phone is encrypted with the Android Keystore, and release builds are obfuscated.
 
-- **What's tested, and when:** [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): secret scanning, 166 security rules, 138 database tests, APK checks, CodeQL, and a weekly **Live security check** of your real setup (Actions tab).
+- **What's tested, and when:** [docs/SECURITY-TESTING.md](docs/SECURITY-TESTING.md): secret scanning, 184 security rules, 162 database tests, APK checks, CodeQL, and a weekly **Live security check** of your real setup (Actions tab).
 - **Reporting a problem:** [SECURITY.md](SECURITY.md)
 - **One-time settings for the repo owner:** Settings → Code security → turn on **Secret scanning**, **Push protection**, **Dependabot alerts** and **Private vulnerability reporting**.
 

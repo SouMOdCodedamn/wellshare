@@ -101,9 +101,13 @@ def android():
     prefs = code[os.path.join(APP, "java/org/wellshare/app/Prefs.kt")]
     check("ENC-03", 'readSecret("token")' in prefs and "Secure.encrypt" in prefs, "Upload token is stored encrypted (Keystore)")
     check("ENC-03", 'readSecret("lock_hash")' in prefs and "PBKDF2WithHmacSHA256" in code[os.path.join(APP, "java/org/wellshare/app/LockMath.kt")],
-          "Uninstall password is kept only as a salted hash, encrypted")
-    api = code[os.path.join(APP, "java/org/wellshare/app/Api.kt")] + code[os.path.join(APP, "java/org/wellshare/app/Sync.kt")]
-    check("PRI-05", "lockHash" not in api, "Uninstall password never leaves the phone")
+          "The phone checks the uninstall password against a salted hash, stored encrypted")
+    check("ENC-03", 'readSecret("lock_to_send")' in prefs, "A new uninstall password is encrypted until it has been sent")
+    lock = code[os.path.join(APP, "java/org/wellshare/app/UninstallLock.kt")]
+    check("PRI-05", re.findall(r'note\(c, ([^)]*)\)', lock) == ['"wrong"', '"help"'] and 'put("kind", kind).put("ago_sec"' in lock,
+          "Wrong uninstall passwords are reported without what was typed")
+    check("PRI-05", "Your mentor can see this password" in code[os.path.join(APP, "java/org/wellshare/app/MainActivity.kt")],
+          "The student is told that the mentor can see the uninstall password before choosing it")
     sites = code[os.path.join(APP, "java/org/wellshare/app/SitesStore.kt")]
     check("ENC-03", "Secure.encrypt" in sites, "Website log is stored encrypted (Keystore)")
     sm = read("android/app/src/main/java/org/wellshare/app/SiteMath.kt")
@@ -144,7 +148,7 @@ def updates():
 
 # ---------------------------------------------------------------- Database
 PHONE_FUNCTIONS = {"register_device", "upload_usage", "send_sos", "update_sos_location", "sos_status", "report_stopped",
-                   "phone_rules", "request_time"}
+                   "phone_rules", "request_time", "set_uninstall_lock", "report_lock_events"}
 
 
 def database():
@@ -170,6 +174,10 @@ def database():
           f"extra: {sorted(anon_grants - PHONE_FUNCTIONS)} missing: {sorted(PHONE_FUNCTIONS - anon_grants)}")
     check("DB-04", "grant execute on function public.setup_group" not in sql, "setup_group can only be run from the SQL Editor")
     check("ABU-01", "TOO_MANY_ATTEMPTS" in sql and "register_attempts" in sql, "Group-code guessing is rate-limited")
+    for t in ("uninstall_locks", "lock_events"):
+        check("DB-08", re.search(rf"revoke all on [^;]*public\.{t}\b[^;]*from authenticated;", sql) is not None
+              and re.search(rf"grant [^;]*public\.{t}\b", sql) is None and re.search(rf"create policy [^;]* on public\.{t}\b", sql) is None,
+              f"{t}: no direct access, also for mentors; only through functions that check their group")
     check("ABU-02", "SOS_RATE_LIMIT" in sql, "SOS spam is rate-limited")
 
 

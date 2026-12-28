@@ -553,6 +553,7 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
   let rules = { blocks: [], schedules: [], daily: [] };
   let view = "overview", currentPid = null, studentTab = "activity", scopePid = null;
   let dbOutdated = false;                                   // the newest schema.sql hasn't been run yet
+  let lockList = [], locksMissing = false;                  // uninstall passwords (added later than the rules above)
 
   const rpc = async (fn, args) => { const { data, error } = await sb.rpc(fn, args); if (error) throw new Error(error.message); return data; };
   const table = async (name, cols, gid) => { const { data, error } = await sb.from(name).select(cols).eq("group_id", gid); if (error) throw error; return data; };
@@ -598,6 +599,9 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
     removeSchedule: (id) => demo ? DEMO.removeSchedule(id) : rpc("mentor_remove_schedule", { p_id: id }),
     setDaily: (pid, minutes) => demo ? DEMO.setDaily(pid, minutes) : rpc("mentor_set_daily_limit", { p_group: groupId, p_participant: pid, p_minutes: minutes }),
     setSosPhone: (gid, phone) => demo ? DEMO.setSosPhone(phone) : rpc("mentor_set_sos_phone", { p_group: gid, p_phone: phone }),
+    locks: (gid) => demo ? DEMO.locks() : rpc("mentor_locks", { p_group: gid }),
+    lockPassword: (pid) => demo ? DEMO.lockPassword(pid) : rpc("mentor_lock_password", { p_participant: pid }),
+    releaseLock: (pid) => demo ? DEMO.releaseLock(pid) : rpc("mentor_release_lock", { p_participant: pid }),
     ackSos: (id) => demo ? DEMO.ackSos(id) : rpc("mentor_ack_sos", { p_sos: id }),
     async groupApps(pids) {
       if (demo) return DEMO.groupApps();
@@ -673,12 +677,13 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
   let loadedAt = 0;
   /** The overview is required. The rest only exists once the database is upgraded. */
   async function fetchGroupData() {
-    const [ov, s, l, ru, rq] = await Promise.allSettled([api.overview(groupId), api.sos(groupId), api.limits(groupId), api.rules(groupId), api.requests(groupId)]);
+    const [ov, s, l, ru, rq, lk] = await Promise.allSettled([api.overview(groupId), api.sos(groupId), api.limits(groupId), api.rules(groupId), api.requests(groupId), api.locks(groupId)]);
     if (ov.status === "rejected") throw ov.reason;
     rows = ov.value;
     dbOutdated = [s, l, ru, rq].some((x) => x.status === "rejected");
     sosList = s.value || []; limitList = l.value || []; requests = rq.value || [];
     rules = ru.value || { blocks: [], schedules: [], daily: [] };
+    locksMissing = lk.status === "rejected"; lockList = lk.value || [];
     loadedAt = Date.now();
   }
   /** Every 30 seconds: new SOS presses, requests and reports, without disturbing what the mentor is typing. */
@@ -690,7 +695,12 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
       if (document.visibilityState !== "visible" || !groupId || appEl.hidden) return;
       try {
         todayIso = isoDay(new Date());
+        const gid = groupId, before = new Map(lockList.map((k) => [k.participant_id, k.events[0]?.at]));
         await fetchGroupData();
+        if (gid === groupId) for (const k of lockList) if (k.events[0] && k.events[0].at !== before.get(k.participant_id)) {
+          const r = rows.find((x) => x.participant_id === k.participant_id);
+          if (r) toast(k.events[0].kind === "help" ? `${firstName(r.full_name)} asked for help with their uninstall password.` : `${firstName(r.full_name)} typed a wrong uninstall password. They may need a hand.`);
+        }
         renderSos(); renderFrame();
         if (!isEditing() && view !== "student" && tip.hidden) render();
       } catch (err) { console.warn("Auto-refresh failed", err); }
@@ -776,6 +786,7 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
     const out = [];
     if (demo) out.push(add(el("div", "notice"), icon("info"), el("span", null, "Demo data. These students are made up, and changes here aren't saved.")));
     if (dbOutdated) out.push(add(el("div", "notice warn"), icon("warn"), el("span", null, "One step left: run the newest supabase/schema.sql in the Supabase SQL Editor to turn on quiet hours, blocks, daily limits and requests. Your data is kept.")));
+    else if (locksMissing) out.push(add(el("div", "notice"), icon("info"), el("span", null, "Run the newest supabase/schema.sql in the Supabase SQL Editor to help students who forget their uninstall password. Everything else already works.")));
     $("banners").replaceChildren(...out);
   }
   const head = (title, lede, ...right) => add(el("header", "head"), add(el("div"), el("h1", null, title), lede ? el("p", "lede", lede) : null), right.length ? add(el("div", "acts"), ...right) : null);
@@ -831,6 +842,14 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
     return gdCache.map.get(day);
   }
   const lateNight = (r) => (r.avg7_night_sec || 0) >= 1800;
+  /** Someone who may be stuck at their uninstall password: what happened in the last day. */
+  function lockHelp(pid) {
+    const k = lockList.find((x) => x.participant_id === pid);
+    if (!k || !k.set_at || k.released_at) return null;
+    const recent = k.events.filter((e) => hoursSince(e.at) <= 24 && new Date(e.at) >= new Date(k.set_at)), wrong = recent.filter((e) => e.kind === "wrong").length;
+    if (!recent.length) return null;
+    return { at: recent[0].at, text: recent.some((e) => e.kind === "help") ? "Asked for your help with their uninstall password" : `Typed a wrong uninstall password ${wrong === 1 ? "once" : wrong + " times"}. They may have forgotten it` };
+  }
   function issues() {
     const out = [];
     for (const r of rows) {
@@ -838,6 +857,8 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
       if (r.stopped_at) push("crit", 1, "Stopped sharing", ago(r.stopped_at));
       else if (hrs == null) push("crit", 2, "Registered, but has never sent a report", ago(r.created_at));
       else if (hrs > NOT_REPORTING_HOURS) push("crit", 2, "No reports. The app may be uninstalled, or the phone is off or offline", ago(r.last_sync_at));
+      const help = lockHelp(r.participant_id);
+      if (help) out.push({ cls: "info", rank: 2.5, r, text: help.text, since: ago(help.at), tab: "phone" });
       if (r.usage_access_on === false) push("warn", 3, "Usage access is off, so screen time isn't shared", "");
       if (r.watcher_on === false) push("warn", 3, "Accessibility is off, so limits, blocks and websites don't work", "");
       else if (!dbOutdated && !r.stopped_at && r.last_sync_at && (r.features || 0) < NEW_CONTROLS) push("info", 4, "Needs to update WellShare or accept the new rules. App timers still work", "");
@@ -845,8 +866,9 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
     return out.sort((a, b) => a.rank - b.rank || a.r.full_name.localeCompare(b.r.full_name));
   }
   function issueRow(a) {
-    return add(el("li", "iss"), el("span", "issue " + a.cls), avatar(a.r.full_name), add(el("div", "main"), button(a.r.full_name, "link", () => openStudent(a.r.participant_id)), el("div", "sub", a.text)),
-      a.since ? el("span", "sub clip", a.since) : null, iconBtn("right", `Open ${a.r.full_name}`, "quiet sm", () => openStudent(a.r.participant_id)));
+    const open = () => { if (a.tab) studentTab = a.tab; openStudent(a.r.participant_id, !!a.tab); };
+    return add(el("li", "iss"), el("span", "issue " + a.cls), avatar(a.r.full_name), add(el("div", "main"), button(a.r.full_name, "link", open), el("div", "sub", a.text)),
+      a.since ? el("span", "sub clip", a.since) : null, iconBtn("right", `Open ${a.r.full_name}`, "quiet sm", open));
   }
 
   // ---- overview ----
@@ -1406,7 +1428,34 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
     });
     goBtn.disabled = true; inp.addEventListener("input", () => { goBtn.disabled = inp.value.trim().toUpperCase() !== r.roll_no.toUpperCase(); });
     reset.append(add(el("div", "form"), add(el("label", "lab grow"), `Type ${r.roll_no} to unlock`, inp), goBtn));
-    return add(el("div", "even"), add(el("div", "stack"), info), add(el("div", "stack"), sos, reset));
+    return add(el("div", "even"), add(el("div", "stack"), info, locksMissing ? null : lockPanel(r)), add(el("div", "stack"), sos, reset));
+  }
+  /** The student's optional uninstall password: here to help them, not to hold them. */
+  function lockPanel(r) {
+    const k = lockList.find((x) => x.participant_id === r.participant_id), name = firstName(r.full_name), on = k && k.set_at && !k.released_at;
+    const p = panel("flush", ph("Uninstall password", on ? `${name} chose this to pause before removing WellShare, and knows you can see it. If they're stuck, tell them the password or turn it off for them.` : "Optional. Students add one themselves in the app."));
+    const list = el("ul", "rows");
+    if (on) {
+      const shown = el("div", null, "••••••••"); let timer = 0;
+      const show = button("Show", "btn sm", async () => {
+        if (show.textContent === "Hide") return hide();
+        show.disabled = true;
+        try { shown.textContent = await api.lockPassword(r.participant_id) || "No longer set"; show.textContent = "Hide"; clearTimeout(timer); timer = setTimeout(hide, 30000); }
+        catch (err) { toast(errText(err)); }
+        show.disabled = false;
+      });
+      const hide = () => { clearTimeout(timer); shown.textContent = "••••••••"; show.textContent = "Show"; };
+      const off = button("Turn it off for them", "btn sm", async () => {
+        if (!await confirmBox(`Turn off ${name}'s uninstall password?`, `${name} can then uninstall WellShare without it. Their reports stay. They can add a new password any time.`, "Turn off")) return;
+        off.disabled = true;
+        try { await api.releaseLock(r.participant_id); lockList = await api.locks(groupId); toast(`Done. ${name}'s phone follows within about 15 minutes of use.`); openStudent(r.participant_id, true); } catch (err) { off.disabled = false; toast(errText(err)); }
+      });
+      list.append(add(el("li"), el("div", "main muted", "Password"), shown, show), add(el("li"), el("div", "main muted", `Set ${stamp(k.set_at)}`), off));
+    } else if (k && k.released_at) list.append(add(el("li"), el("div", "main", "You turned it off"), status("good", stamp(k.released_at))));
+    else list.append(add(el("li"), el("div", "main muted", "No password set")));
+    for (const e of (k ? k.events : []).slice(0, 6)) list.append(add(el("li"), el("div", "main", e.kind === "help" ? "Asked for your help" : "Wrong password typed"), el("span", "sub", stamp(e.at))));
+    p.append(list);
+    return p;
   }
 
   // ---- charts ----
@@ -1626,8 +1675,16 @@ dialog { border: 1px solid var(--line); border-radius: var(--r3); background: va
       rq("r4", 6, "app", "com.pubg.imobile", "BGMI", 60, "Tournament", 190, "declined"),
       rq("r5", 4, "app", "com.google.android.youtube", "YouTube", 30, "Lecture recording for tomorrow", 320, "approved", 30),
     ];
+    const at = (min) => new Date(now - min * 60000).toISOString();
+    let locks = [
+      { participant_id: "demo-4", set_at: at(9 * 1440), released_at: null, events: [{ kind: "wrong", at: at(14) }, { kind: "wrong", at: at(16) }] },
+      { participant_id: "demo-6", set_at: at(20 * 1440), released_at: null, events: [] },
+    ];
     return {
       groups: [group],
+      locks: async () => JSON.parse(JSON.stringify(locks.filter((k) => live.some((p) => p.row.participant_id === k.participant_id)))),
+      lockPassword: async (pid) => pid === "demo-4" ? "river-mango-482" : "lotus-kite-215",
+      releaseLock: async (pid) => { locks.find((k) => k.participant_id === pid).released_at = new Date().toISOString(); return { ok: true }; },
       overview: async () => live.map(summarize).sort((a, b) => a.full_name.localeCompare(b.full_name)),
       days: async (pid) => (live.find((p) => p.row.participant_id === pid)?.days || []).slice(),
       sos: async () => sos.filter((s) => live.some((p) => p.row.participant_id === s.participant_id)).map((s) => ({ ...s })),

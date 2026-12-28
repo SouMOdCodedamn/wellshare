@@ -126,7 +126,7 @@ class Watcher : AccessibilityService() {
         val prefs = Prefs(this)
         if (!prefs.isRegistered || getSystemService(PowerManager::class.java)?.isInteractive != true) return
         val now = System.currentTimeMillis()
-        val every = if (RulesStore.hasPending(this)) RULES_PENDING_MS else RULES_EVERY_MS
+        val every = if (waitingForMentor()) RULES_PENDING_MS else RULES_EVERY_MS
         if (now - prefs.lastRulesAt >= every - 1000 && now - lastRulesTry >= RULES_PENDING_MS - 1000) {
             lastRulesTry = now
             worker.post {
@@ -135,8 +135,11 @@ class Watcher : AccessibilityService() {
             }
         }
         main.removeCallbacks(rulesPoll)
-        if (RulesStore.hasPending(this)) main.postDelayed(rulesPoll, RULES_PENDING_MS)
+        if (waitingForMentor()) main.postDelayed(rulesPoll, RULES_PENDING_MS)
     }
+
+    /** The student asked for more time, or for help with the uninstall password. */
+    private fun waitingForMentor() = RulesStore.hasPending(this) || UninstallLock.wantsHelp(this)
 
     private fun recheck() {
         val pkg = fgPkg ?: return

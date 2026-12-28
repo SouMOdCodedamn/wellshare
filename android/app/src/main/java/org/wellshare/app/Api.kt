@@ -128,6 +128,16 @@ object Api {
         rpc("report_stopped", JSONObject().put("p_token", token).put("p_device_hash", deviceHash))
     }
 
+    /** The uninstall password, so the mentor can help if it is forgotten. */
+    fun setLock(token: String, deviceHash: String, password: String) {
+        rpc("set_uninstall_lock", JSONObject().put("p_token", token).put("p_device_hash", deviceHash).put("p_password", password))
+    }
+
+    /** Wrong uninstall passwords and requests for help: only what kind and how long ago. */
+    fun lockEvents(token: String, deviceHash: String, events: JSONArray) {
+        rpc("report_lock_events", JSONObject().put("p_token", token).put("p_device_hash", deviceHash).put("p_events", events))
+    }
+
     private fun JSONObject.optStringOrNull(key: String): String? =
         if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 

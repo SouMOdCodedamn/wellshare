@@ -29,8 +29,10 @@ object Sync {
             .put("watcher", Watcher.isEnabled(context))
             .put("notifications", Notify.allowed(context))
             .put("features", if (prefs.controlsAccepted) RulesStore.FEATURES else 0)
+            .put("lock", UninstallLock.isOn(context))
         val ok = try {
             sendPendingSos(context, prefs, token, device)
+            UninstallLock.report(context)
             // Even with usage access off we still check in, so the mentor sees what is switched off.
             val days = if (usageOn) UsageCollector.collect(context, DAYS_TO_SEND) else emptyList()
             val store = SitesStore(context)
